@@ -1,0 +1,636 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  BarChart3,
+  Check,
+  Download,
+  Loader2,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react'
+import {
+  apiClient,
+  type BackendImprovement,
+  type BackendSpeechFeedback,
+  type BackendTranscript,
+} from '../lib/api'
+import {
+  GEMINI_KEY_CHANGED_EVENT,
+  getGeminiApiKey,
+} from '../lib/geminiKey'
+
+interface SessionReviewPanelProps {
+  backendSessionId: string | null
+  audioBlob: Blob | null
+  durationSeconds?: number
+  isAuthenticated: boolean
+  autoStart?: boolean
+  syncError?: string | null
+  onRetrySync?: () => void
+  onRequestAuth?: () => void
+  onOpenGeminiSetup?: () => void
+}
+
+const IMPROVEMENT_TONES = [
+  { id: 'concise', label: 'Concise' },
+  { id: 'structured', label: 'Structured' },
+  { id: 'conversational', label: 'Conversational' },
+  { id: 'academic', label: 'Academic' },
+] as const
+
+export default function SessionReviewPanel({
+  backendSessionId,
+  audioBlob,
+  isAuthenticated,
+  autoStart = true,
+  syncError = null,
+  onRetrySync,
+  onRequestAuth,
+  onOpenGeminiSetup,
+}: SessionReviewPanelProps) {
+  const [transcript, setTranscript] = useState<BackendTranscript | null>(null)
+  const [improvements, setImprovements] = useState<BackendImprovement[]>([])
+  const [analysis, setAnalysis] = useState<BackendSpeechFeedback | null>(null)
+  const [tone, setTone] = useState<string>('concise')
+  const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(() =>
+    Boolean(getGeminiApiKey()),
+  )
+
+  const [busyAction, setBusyAction] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+
+  const autoStartedForRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    const syncKey = () => setHasGeminiKey(Boolean(getGeminiApiKey()))
+    window.addEventListener(GEMINI_KEY_CHANGED_EVENT, syncKey)
+    return () => window.removeEventListener(GEMINI_KEY_CHANGED_EVENT, syncKey)
+  }, [])
+
+  const audioDownloadUrl = useMemo(() => {
+    if (!audioBlob) return null
+    return URL.createObjectURL(audioBlob)
+  }, [audioBlob])
+
+  useEffect(() => {
+    return () => {
+      if (audioDownloadUrl) {
+        URL.revokeObjectURL(audioDownloadUrl)
+      }
+    }
+  }, [audioDownloadUrl])
+
+  const audioExtension = useMemo(() => {
+    const mime = audioBlob?.type?.toLowerCase() ?? ''
+    if (mime.includes('ogg')) return 'ogg'
+    if (mime.includes('mp4') || mime.includes('m4a')) return 'm4a'
+    if (mime.includes('wav')) return 'wav'
+    return 'webm'
+  }, [audioBlob])
+
+  const renderAudioDownload = () => {
+    if (!audioDownloadUrl) return null
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-cream/60 px-4 py-2.5 text-xs">
+        <span className="text-ink-soft">
+          Audio stays in your browser only (never permanently stored on our
+          servers).
+        </span>
+        <a
+          href={audioDownloadUrl}
+          download={`offscript-recording.${audioExtension}`}
+          className="inline-flex items-center gap-1.5 rounded-full border border-ink/15 bg-surface px-3.5 py-1.5 font-semibold text-ink transition-colors hover:border-ink/30"
+        >
+          <Download size={13} />
+          Download recording
+        </a>
+      </div>
+    )
+  }
+
+  const runDirectTranscription = useCallback(
+    async (sessionId: string, blob: Blob) => {
+      setBusyAction('transcribe')
+      setError(null)
+      setNotice(null)
+      try {
+        const result = await apiClient.transcribeAudioDirect(sessionId, blob)
+        setTranscript(result.transcript)
+        if (result.improvement) {
+          const imps = await apiClient.listImprovements(sessionId)
+          setImprovements(imps.items)
+        } else if (result.improvement_error) {
+          setNotice(`Improvement skipped: ${result.improvement_error}`)
+        }
+      } catch (err) {
+        setError(
+          err instanceof Error ? err.message : 'Unable to transcribe audio.',
+        )
+      } finally {
+        setBusyAction(null)
+      }
+    },
+    [],
+  )
+
+  // Load existing transcript/improvements/analysis when viewing history
+  useEffect(() => {
+    if (!isAuthenticated || !backendSessionId) return
+    let cancelled = false
+
+    void Promise.allSettled([
+      apiClient.getTranscript(backendSessionId),
+      apiClient.listImprovements(backendSessionId),
+      apiClient.getSpeechAnalysis(backendSessionId),
+    ]).then(([tRes, impsRes, fbRes]) => {
+      if (cancelled) return
+      if (tRes.status === 'fulfilled') setTranscript(tRes.value)
+      if (impsRes.status === 'fulfilled') setImprovements(impsRes.value.items)
+      if (fbRes.status === 'fulfilled') setAnalysis(fbRes.value)
+    })
+
+    return () => {
+      cancelled = true
+    }
+  }, [isAuthenticated, backendSessionId])
+
+  // Automatically transcribe and generate an improved transcript after speaking finishes
+  useEffect(() => {
+    if (
+      !autoStart ||
+      !isAuthenticated ||
+      !backendSessionId ||
+      !audioBlob ||
+      !hasGeminiKey ||
+      autoStartedForRef.current === backendSessionId
+    ) {
+      return
+    }
+    autoStartedForRef.current = backendSessionId
+    void Promise.resolve().then(() =>
+      runDirectTranscription(backendSessionId, audioBlob),
+    )
+  }, [
+    autoStart,
+    isAuthenticated,
+    backendSessionId,
+    audioBlob,
+    hasGeminiKey,
+    runDirectTranscription,
+  ])
+
+  if (!isAuthenticated) {
+    return (
+      <div className="mt-4 w-full max-w-xl space-y-3 rounded-2xl border border-line bg-surface/75 p-5 text-center">
+        {renderAudioDownload()}
+        <p className="text-sm text-ink-soft">
+          Sign in to automatically transcribe your speech, generate improved
+          versions, and view deterministic speech metrics.
+        </p>
+        {onRequestAuth && (
+          <button
+            type="button"
+            onClick={onRequestAuth}
+            className="mt-1 rounded-full border border-ink/15 bg-cream px-5 py-2 text-xs font-semibold text-ink transition-colors hover:border-ink/30 hover:bg-surface"
+          >
+            Sign in to sync
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  if (!backendSessionId) {
+    if (syncError) {
+      return (
+        <div className="mt-4 w-full max-w-xl space-y-3 rounded-2xl border border-accent/30 bg-accent-soft/50 p-5 text-center">
+          {renderAudioDownload()}
+          <p className="text-sm font-medium text-accent-deep">
+            Could not save speaking session to your account: {syncError}
+          </p>
+          {onRetrySync && (
+            <button
+              type="button"
+              onClick={onRetrySync}
+              className="inline-flex items-center gap-1.5 rounded-full bg-accent px-5 py-2 text-xs font-semibold text-white transition-colors hover:bg-accent-deep"
+            >
+              <RefreshCw size={12} />
+              Retry saving session
+            </button>
+          )}
+        </div>
+      )
+    }
+    return (
+      <div className="mt-4 w-full max-w-xl space-y-3 text-center">
+        {renderAudioDownload()}
+        <div className="flex items-center justify-center gap-2 text-xs text-ink-faint">
+          <Loader2 size={14} className="animate-spin" />
+          <span>Connecting to your session…</span>
+        </div>
+      </div>
+    )
+  }
+
+  async function handleGenerateImprovement() {
+    if (!backendSessionId) return
+    setBusyAction('improve')
+    setError(null)
+    setNotice(null)
+    try {
+      const created = await apiClient.generateImprovement(
+        backendSessionId,
+        { tone },
+        true,
+      )
+      setImprovements((prev) => [
+        created,
+        ...prev.map((item) => ({ ...item, is_selected: false })),
+      ])
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to improve transcript.',
+      )
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function handleSelectImprovement(improvementId: string) {
+    setBusyAction('select')
+    setError(null)
+    try {
+      const updated = await apiClient.selectImprovement(improvementId)
+      setImprovements((prev) =>
+        prev.map((item) => ({
+          ...item,
+          is_selected: item.id === updated.id,
+        })),
+      )
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to select version.',
+      )
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  async function handleAnalyzeSpeech() {
+    if (!backendSessionId) return
+    setBusyAction('analyze')
+    setError(null)
+    try {
+      const result = await apiClient.analyzeSpeakingSession(backendSessionId)
+      setAnalysis(result)
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Unable to analyze speech.',
+      )
+    } finally {
+      setBusyAction(null)
+    }
+  }
+
+  const hasCompletedTranscript =
+    transcript?.transcription_status === 'completed' &&
+    Boolean(transcript.original_text)
+
+  const selectedImprovement =
+    improvements.find((i) => i.is_selected) ?? improvements[0] ?? null
+  const improvementFeedback = selectedImprovement?.improvement_preferences?.feedback
+  const couldBeImproved = Array.isArray(improvementFeedback?.could_be_improved)
+    ? improvementFeedback.could_be_improved
+    : []
+  const whatImproved = Array.isArray(improvementFeedback?.what_improved)
+    ? improvementFeedback.what_improved
+    : []
+  const hasFeedback = couldBeImproved.length > 0 || whatImproved.length > 0
+
+  return (
+    <div className="mt-4 w-full max-w-4xl space-y-5 rounded-2xl border border-line bg-surface/80 p-5 text-left sm:p-6">
+      {renderAudioDownload()}
+
+      {audioBlob && !hasCompletedTranscript && !hasGeminiKey && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-cream/70 px-4 py-3 text-xs text-ink-soft">
+          <span>
+            Connect your Gemini API key to transcribe this recording and
+            generate improvements.
+          </span>
+          {onOpenGeminiSetup && (
+            <button
+              type="button"
+              onClick={onOpenGeminiSetup}
+              className="rounded-full bg-accent px-4 py-1.5 font-semibold text-white hover:bg-accent-deep"
+            >
+              Set up Gemini key
+            </button>
+          )}
+        </div>
+      )}
+
+      {busyAction === 'transcribe' && (
+        <div className="flex items-center gap-2.5 text-sm text-ink-soft">
+          <Loader2 size={16} className="animate-spin text-accent" />
+          <span>
+            Transcribing your speech and generating an improved version…
+          </span>
+        </div>
+      )}
+
+      {error && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/30 bg-accent-soft px-3.5 py-2.5 text-xs text-accent-deep">
+          <span>{error}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenGeminiSetup &&
+              error.toLowerCase().includes('gemini api key') && (
+                <button
+                  type="button"
+                  onClick={onOpenGeminiSetup}
+                  className="rounded-full border border-accent/40 bg-surface px-3 py-1.5 font-semibold text-accent-deep hover:bg-cream"
+                >
+                  Open Gemini setup
+                </button>
+              )}
+            {audioBlob && !hasCompletedTranscript && (
+              <button
+                type="button"
+                onClick={() =>
+                  void runDirectTranscription(backendSessionId, audioBlob)
+                }
+                disabled={busyAction !== null}
+                className="inline-flex items-center gap-1.5 rounded-full bg-accent px-3.5 py-1.5 font-semibold text-white hover:bg-accent-deep disabled:opacity-60"
+              >
+                <RefreshCw size={12} />
+                Retry transcription
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {notice && (
+        <p className="rounded-xl border border-line bg-cream px-3.5 py-2 text-xs text-ink-soft">
+          {notice}
+        </p>
+      )}
+
+      {/* 1 & 2. Simultaneous Original | AI-improved transcript comparison */}
+      {(transcript || hasCompletedTranscript) && (
+        <div className="space-y-4 border-b border-line pb-5">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {/* Original transcript card */}
+            <div className="flex flex-col rounded-xl border border-line bg-cream/60 p-4">
+              <div className="mb-2.5 flex items-center justify-between gap-2 border-b border-line pb-2 text-xs">
+                <span className="font-medium uppercase tracking-[0.14em] text-ink-soft">
+                  Original transcript
+                </span>
+                <div className="flex items-center gap-2 text-ink-faint">
+                  {transcript && (
+                    <span>{transcript.transcription_status}</span>
+                  )}
+                  {audioBlob &&
+                    !hasCompletedTranscript &&
+                    transcript?.transcription_status === 'failed' &&
+                    !error && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void runDirectTranscription(
+                            backendSessionId,
+                            audioBlob,
+                          )
+                        }
+                        disabled={busyAction !== null}
+                        className="inline-flex items-center gap-1 rounded-full bg-accent px-2.5 py-0.5 font-semibold text-white hover:bg-accent-deep disabled:opacity-60"
+                      >
+                        <RefreshCw size={11} />
+                        Retry
+                      </button>
+                    )}
+                </div>
+              </div>
+
+              {transcript?.original_text ? (
+                <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink">
+                  {transcript.original_text}
+                </p>
+              ) : (
+                <p className="text-xs italic text-ink-faint">
+                  Transcript is{' '}
+                  {transcript?.transcription_status ?? 'pending'}.
+                </p>
+              )}
+            </div>
+
+            {/* AI-improved transcript card */}
+            <div className="flex flex-col rounded-xl border border-line bg-cream/60 p-4">
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-line pb-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium uppercase tracking-[0.14em] text-ink-soft">
+                  <Sparkles size={13} />
+                  AI-improved transcript
+                </span>
+
+                {hasCompletedTranscript && (
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={tone}
+                      onChange={(e) => setTone(e.target.value)}
+                      aria-label="Improvement tone"
+                      className="rounded-full border border-line bg-surface px-2.5 py-1 text-[11px] text-ink focus:outline-none"
+                    >
+                      {IMPROVEMENT_TONES.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      onClick={handleGenerateImprovement}
+                      disabled={busyAction !== null}
+                      className="rounded-full border border-ink/15 bg-surface px-3 py-1 text-[11px] font-semibold text-ink transition-colors hover:border-ink/30 disabled:opacity-60"
+                    >
+                      {busyAction === 'improve' ? 'Improving…' : 'New version'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {!hasCompletedTranscript ? (
+                <p className="text-xs italic text-ink-faint">
+                  Waiting for completed original transcript…
+                </p>
+              ) : selectedImprovement ? (
+                <div className="space-y-3">
+                  <p className="whitespace-pre-wrap text-sm leading-relaxed text-ink">
+                    {selectedImprovement.improved_text}
+                  </p>
+
+                  {improvements.length > 1 && (
+                    <div className="flex flex-wrap items-center gap-1.5 border-t border-line pt-2.5 text-[11px]">
+                      <span className="text-ink-faint">Versions:</span>
+                      {improvements.map((imp, idx) => (
+                        <button
+                          key={imp.id}
+                          type="button"
+                          onClick={() => handleSelectImprovement(imp.id)}
+                          disabled={
+                            busyAction !== null ||
+                            imp.is_selected ||
+                            imp.status !== 'completed'
+                          }
+                          className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 transition-colors ${
+                            imp.is_selected
+                              ? 'border-accent/50 bg-accent-soft/50 font-semibold text-accent-deep'
+                              : 'border-line bg-surface text-ink-soft hover:text-ink'
+                          }`}
+                        >
+                          {imp.is_selected && <Check size={10} />}
+                          v{improvements.length - idx} ·{' '}
+                          {String(imp.improvement_preferences?.tone ?? 'default')}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs italic text-ink-faint">
+                  No improved version generated yet. Choose a tone and click
+                  “New version”.
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* 2b. Meaningful AI feedback beneath improved transcript */}
+          {hasCompletedTranscript && selectedImprovement && (
+            <div className="rounded-xl border border-line bg-cream/45 p-4">
+              <h3 className="text-xs font-medium uppercase tracking-[0.14em] text-ink-soft">
+                What changed in your speech?
+              </h3>
+              {hasFeedback ? (
+                <div className="mt-3 grid grid-cols-1 gap-4 md:grid-cols-2">
+                  <div>
+                    <p className="text-xs font-semibold text-ink">
+                      What could be improved
+                    </p>
+                    {couldBeImproved.length > 0 ? (
+                      <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs leading-relaxed text-ink-soft">
+                        {couldBeImproved.map((item, i) => (
+                          <li key={i}>{item}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-1 text-xs italic text-ink-faint">
+                        No major issues noted.
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <p className="text-xs font-semibold text-ink">
+                      What the improved version does better
+                    </p>
+                    {whatImproved.length > 0 ? (
+                      <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs leading-relaxed text-ink-soft">
+                        {whatImproved.map((item, i) => (
+                          <li key={i}>{item}</li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="mt-1 text-xs italic text-ink-faint">
+                        No change summary recorded.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <p className="mt-2 text-xs italic text-ink-faint">
+                  Detailed change notes are not available for this version.
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* 3. Deterministic speech analysis */}
+      {hasCompletedTranscript && (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium uppercase tracking-[0.14em] text-ink-soft">
+              <BarChart3 size={14} />
+              Speech metrics
+            </span>
+            {!analysis && (
+              <button
+                type="button"
+                onClick={handleAnalyzeSpeech}
+                disabled={busyAction !== null}
+                className="rounded-full border border-ink/15 bg-cream px-4 py-1.5 text-xs font-semibold text-ink transition-colors hover:border-ink/30 hover:bg-surface disabled:opacity-60"
+              >
+                {busyAction === 'analyze' ? 'Analyzing…' : 'Analyze speech'}
+              </button>
+            )}
+          </div>
+
+          {analysis && (
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <div className="rounded-xl border border-line bg-cream/70 p-3">
+                <p className="text-[11px] text-ink-faint">Total words</p>
+                <p className="font-serif text-xl text-ink">
+                  {analysis.total_words}
+                </p>
+              </div>
+              <div className="rounded-xl border border-line bg-cream/70 p-3">
+                <p className="text-[11px] text-ink-faint">Unique words</p>
+                <p className="font-serif text-xl text-ink">
+                  {analysis.unique_words}
+                </p>
+              </div>
+              <div className="rounded-xl border border-line bg-cream/70 p-3">
+                <p className="text-[11px] text-ink-faint">Filler words</p>
+                <p className="font-serif text-xl text-ink">
+                  {analysis.filler_word_count}{' '}
+                  {analysis.filler_word_count === 1 ? 'word' : 'words'}
+                </p>
+              </div>
+              <div
+                className="rounded-xl border border-line bg-cream/70 p-3"
+                title={
+                  analysis.filler_frequency !== null
+                    ? `${Number(analysis.filler_frequency.toFixed(1))}% of all spoken words`
+                    : undefined
+                }
+              >
+                <p className="text-[11px] text-ink-faint">Filler rate</p>
+                <p className="font-serif text-xl text-ink">
+                  {analysis.filler_frequency !== null
+                    ? `${Number(analysis.filler_frequency.toFixed(1))} per 100 words`
+                    : '—'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-line bg-cream/70 p-3">
+                <p className="text-[11px] text-ink-faint">Speaking rate</p>
+                <p className="font-serif text-xl text-ink">
+                  {analysis.speaking_rate_wpm !== null
+                    ? `${Math.round(analysis.speaking_rate_wpm)} wpm`
+                    : '—'}
+                </p>
+              </div>
+              <div className="rounded-xl border border-line bg-cream/70 p-3">
+                <p className="text-[11px] text-ink-faint">Avg sentence</p>
+                <p className="font-serif text-xl text-ink">
+                  {analysis.average_sentence_length !== null
+                    ? `${analysis.average_sentence_length} words`
+                    : '—'}
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
