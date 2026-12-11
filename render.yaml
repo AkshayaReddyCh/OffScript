@@ -9,6 +9,8 @@ services:
     envVars:
       - key: ENVIRONMENT
         value: production
+      - key: DEBUG
+        value: "false"
       - key: LOG_LEVEL
         value: INFO
       - key: CORS_ORIGINS
@@ -19,49 +21,11 @@ services:
         sync: false
       - key: SUPABASE_SERVICE_ROLE_KEY
         sync: false
-      - key: CELERY_BROKER_URL
-        fromService:
-          type: redis
-          name: offscript-redis
-          property: connectionString
-      - key: CELERY_RESULT_BACKEND
-        fromService:
-          type: redis
-          name: offscript-redis
-          property: connectionString
-      - key: STT_API_KEY
-        sync: false
-      - key: LLM_API_KEY
-        sync: false
-
-  - type: worker
-    name: offscript-worker
-    runtime: python
-    rootDir: backend
-    buildCommand: pip install -r requirements.txt
-    startCommand: celery -A app.workers.celery_app:celery_app worker --loglevel=info
-    envVars:
-      - key: ENVIRONMENT
-        value: production
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_ANON_KEY
-        sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
-        sync: false
-      - key: CELERY_BROKER_URL
-        fromService:
-          type: redis
-          name: offscript-redis
-          property: connectionString
-      - key: CELERY_RESULT_BACKEND
-        fromService:
-          type: redis
-          name: offscript-redis
-          property: connectionString
-      - key: STT_API_KEY
-        sync: false
-
-  - type: redis
-    name: offscript-redis
-    ipAllowList: []
+      - key: STT_PROVIDER
+        value: gemini
+      - key: STT_MODEL
+        value: gemini-3.5-transcribe
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: LLM_MODEL
+        value: gemini-3.5-flash-lite
