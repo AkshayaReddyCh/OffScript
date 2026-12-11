@@ -28,6 +28,21 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     cors_origins: list[str] = ["http://localhost:5173", "http://127.0.0.1:5173"]
 
+    @field_validator(
+        "supabase_url",
+        "supabase_anon_key",
+        "supabase_service_role_key",
+        mode="before",
+    )
+    @classmethod
+    def _strip_supabase_fields(cls, value: Any) -> str | None:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            cleaned = value.strip().strip('"').strip("'").strip()
+            return cleaned or None
+        return str(value).strip() or None
+
     @field_validator("debug", mode="before")
     @classmethod
     def _coerce_debug_flag(cls, value: Any) -> bool:
