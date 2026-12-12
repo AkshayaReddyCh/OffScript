@@ -22,10 +22,15 @@ function notifyAuthExpired(): void {
 }
 
 function getSupabaseConfig(): { url: string; anonKey: string } | null {
-  const url = import.meta.env.VITE_SUPABASE_URL?.trim()
+  const rawUrl = import.meta.env.VITE_SUPABASE_URL?.trim()
   const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim()
-  if (!url || !anonKey) return null
-  return { url: url.replace(/\/+$/, ''), anonKey }
+  if (!rawUrl || !anonKey) return null
+  try {
+    const parsed = new URL(rawUrl)
+    return { url: parsed.origin, anonKey }
+  } catch {
+    return { url: rawUrl.replace(/\/+$/, ''), anonKey }
+  }
 }
 
 export function isAuthConfigured(): boolean {
@@ -95,7 +100,10 @@ export async function signInWithPassword(
   const body = await res.json().catch(() => ({}))
   if (!res.ok || !body.access_token || !body.user) {
     throw new Error(
-      body.error_description || body.msg || 'Invalid email or password.',
+      body.error_description ||
+        body.msg ||
+        body.message ||
+        'Invalid email or password.',
     )
   }
   const session = toAuthSession(body)
@@ -111,18 +119,25 @@ export async function signUpWithPassword(
   if (!cfg) {
     throw new Error('Supabase Auth is not configured in frontend environment.')
   }
+  const redirectTo =
+    typeof window !== 'undefined' ? window.location.origin : undefined
   const res = await fetch(`${cfg.url}/auth/v1/signup`, {
     method: 'POST',
     headers: {
       apikey: cfg.anonKey,
       'Content-Type': 'application/json',
     },
-    body: JSON.stringify({ email, password }),
+    body: JSON.stringify(
+      redirectTo ? { email, password, email_redirect_to: redirectTo } : { email, password },
+    ),
   })
   const body = await res.json().catch(() => ({}))
   if (!res.ok) {
     throw new Error(
-      body.error_description || body.msg || 'Unable to create account.',
+      body.error_description ||
+        body.msg ||
+        body.message ||
+        'Unable to create account.',
     )
   }
   if (body.access_token && body.user) {
