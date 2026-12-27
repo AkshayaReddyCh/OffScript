@@ -3,7 +3,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 
-from app.api.dependencies import get_current_user, get_optional_gemini_api_key
+from app.api.dependencies import (
+    AIRequestConfig,
+    get_ai_request_config,
+    get_current_user,
+)
 from app.core.config import Settings, get_settings
 from app.core.supabase import AuthenticatedUser
 from app.providers.llm import (
@@ -11,6 +15,7 @@ from app.providers.llm import (
     LLMExecutionError,
     generate_transcript_improvement,
 )
+from app.providers.registry import normalize_provider_id
 from app.providers.stt import (
     STTConfigurationError,
     STTExecutionError,
@@ -51,15 +56,24 @@ async def transcribe_audio_direct(
     session_id: UUID,
     file: UploadFile = File(...),
     user: AuthenticatedUser = Depends(get_current_user),
-    user_gemini_key: str | None = Depends(get_optional_gemini_api_key),
+    ai_config: AIRequestConfig = Depends(get_ai_request_config),
     settings: Settings = Depends(get_settings),
 ) -> TranscriptPipelineResponse:
     get_speaking_session(user, session_id)
-    is_gemini_stt = settings.stt_provider.strip().lower() == "gemini"
-    if is_gemini_stt and not user_gemini_key:
+    effective_stt_provider = ai_config.stt_provider or settings.stt_provider
+    is_byok_stt = (
+        ai_config.stt_provider is not None
+        or normalize_provider_id(effective_stt_provider) == "gemini"
+    )
+    if is_byok_stt and not ai_config.stt_api_key:
+        detail = (
+            "Please configure your Gemini API key in AI setup before transcribing."
+            if normalize_provider_id(effective_stt_provider) == "gemini"
+            else "Please configure your transcription API key in AI setup before transcribing."
+        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Please configure your Gemini API key in Gemini setup before transcribing.",
+            detail=detail,
         )
 
     file_bytes = await file.read()
@@ -88,7 +102,7 @@ async def transcribe_audio_direct(
             session_id,
             TranscriptCreate(
                 transcription_status="pending",
-                transcription_provider=settings.stt_provider,
+                transcription_provider=effective_stt_provider,
                 attempt_count=0,
             ),
             settings,
@@ -105,7 +119,7 @@ async def transcribe_audio_direct(
             "p_speaking_session_id": str(session_id),
             "p_original_text": None,
             "p_transcription_status": "processing",
-            "p_transcription_provider": settings.stt_provider,
+            "p_transcription_provider": effective_stt_provider,
             "p_error_message": None,
             "p_attempt_count": next_attempt,
             "p_processed_at": None,
@@ -113,16 +127,26 @@ async def transcribe_audio_direct(
     ).execute()
 
     try:
-        stt_result = (
-            transcribe_audio(
+        if any(
+            v is not None
+            for v in (
+                ai_config.stt_api_key if is_byok_stt else None,
+                ai_config.stt_provider,
+                ai_config.stt_model,
+                ai_config.stt_base_url,
+            )
+        ):
+            stt_result = transcribe_audio(
                 file_bytes,
                 mime_type,
                 settings,
-                api_key_override=user_gemini_key,
+                api_key_override=ai_config.stt_api_key if is_byok_stt else None,
+                provider_override=ai_config.stt_provider,
+                model_override=ai_config.stt_model,
+                base_url_override=ai_config.stt_base_url,
             )
-            if is_gemini_stt
-            else transcribe_audio(file_bytes, mime_type, settings)
-        )
+        else:
+            stt_result = transcribe_audio(file_bytes, mime_type, settings)
     except STTConfigurationError as exc:
         privileged.rpc(
             transcript_service.RPC_UPDATE_TRANSCRIPT,
@@ -131,7 +155,7 @@ async def transcribe_audio_direct(
                 "p_speaking_session_id": str(session_id),
                 "p_original_text": None,
                 "p_transcription_status": "failed",
-                "p_transcription_provider": settings.stt_provider,
+                "p_transcription_provider": effective_stt_provider,
                 "p_error_message": str(exc),
                 "p_attempt_count": next_attempt,
                 "p_processed_at": None,
@@ -149,7 +173,7 @@ async def transcribe_audio_direct(
                 "p_speaking_session_id": str(session_id),
                 "p_original_text": None,
                 "p_transcription_status": "failed",
-                "p_transcription_provider": settings.stt_provider,
+                "p_transcription_provider": effective_stt_provider,
                 "p_error_message": str(exc),
                 "p_attempt_count": next_attempt,
                 "p_processed_at": None,
@@ -185,19 +209,41 @@ async def transcribe_audio_direct(
     # Automatically generate and save an AI-improved transcript
     saved_improvement: TranscriptImprovementResponse | None = None
     improvement_error: str | None = None
-    is_gemini_llm = settings.llm_provider.strip().lower() == "gemini"
-    if is_gemini_llm and not user_gemini_key:
+    effective_llm_provider = ai_config.llm_provider or settings.llm_provider
+    is_byok_llm = (
+        ai_config.llm_provider is not None
+        or normalize_provider_id(effective_llm_provider) == "gemini"
+    )
+    if is_byok_llm and not ai_config.llm_api_key:
         improvement_error = (
-            "Please configure your Gemini API key in Gemini setup to generate improvements."
+            "Please configure your AI feedback API key in AI setup to generate improvements."
         )
     else:
         try:
-            generated = generate_transcript_improvement(
-                original_text=stt_result.text,
-                preferences={"tone": "concise"},
-                settings=settings,
-                api_key_override=user_gemini_key if is_gemini_llm else None,
-            )
+            if any(
+                v is not None
+                for v in (
+                    ai_config.llm_api_key if is_byok_llm else None,
+                    ai_config.llm_provider,
+                    ai_config.llm_model,
+                    ai_config.llm_base_url,
+                )
+            ):
+                generated = generate_transcript_improvement(
+                    original_text=stt_result.text,
+                    preferences={"tone": "concise"},
+                    settings=settings,
+                    api_key_override=ai_config.llm_api_key if is_byok_llm else None,
+                    provider_override=ai_config.llm_provider,
+                    model_override=ai_config.llm_model,
+                    base_url_override=ai_config.llm_base_url,
+                )
+            else:
+                generated = generate_transcript_improvement(
+                    original_text=stt_result.text,
+                    preferences={"tone": "concise"},
+                    settings=settings,
+                )
             saved_prefs: dict[str, object] = {"tone": "concise"}
             if generated.feedback is not None:
                 saved_prefs["feedback"] = {
@@ -240,15 +286,24 @@ def transcribe_speaking_session(
     session_id: UUID,
     payload: TranscribeRequest,
     user: AuthenticatedUser = Depends(get_current_user),
-    user_gemini_key: str | None = Depends(get_optional_gemini_api_key),
+    ai_config: AIRequestConfig = Depends(get_ai_request_config),
     settings: Settings = Depends(get_settings),
 ) -> TranscriptResponse:
     get_speaking_session(user, session_id)
-    is_gemini_stt = settings.stt_provider.strip().lower() == "gemini"
-    if is_gemini_stt and not user_gemini_key:
+    effective_stt_provider = ai_config.stt_provider or settings.stt_provider
+    is_byok_stt = (
+        ai_config.stt_provider is not None
+        or normalize_provider_id(effective_stt_provider) == "gemini"
+    )
+    if is_byok_stt and not ai_config.stt_api_key:
+        detail = (
+            "Please configure your Gemini API key in AI setup before transcribing."
+            if normalize_provider_id(effective_stt_provider) == "gemini"
+            else "Please configure your transcription API key in AI setup before transcribing."
+        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Please configure your Gemini API key in Gemini setup before transcribing.",
+            detail=detail,
         )
 
     # Ensure storage_path belongs to the authenticated user's prefix
@@ -266,7 +321,7 @@ def transcribe_speaking_session(
             session_id,
             TranscriptCreate(
                 transcription_status="pending",
-                transcription_provider=settings.stt_provider,
+                transcription_provider=effective_stt_provider,
                 attempt_count=0,
             ),
             settings,
@@ -278,7 +333,7 @@ def transcribe_speaking_session(
         transcript = existing
         next_attempt = existing.attempt_count + 1
 
-    if settings.celery_broker_url and not is_gemini_stt:
+    if settings.celery_broker_url and not is_byok_stt:
         transcribe_speaking_session_task.delay(
             user_id=str(user.id),
             speaking_session_id=str(session_id),
@@ -296,7 +351,10 @@ def transcribe_speaking_session(
         mime_type=payload.mime_type,
         retain_recording=payload.retain_recording,
         attempt_count=next_attempt,
-        api_key_override=user_gemini_key if is_gemini_stt else None,
+        api_key_override=ai_config.stt_api_key if is_byok_stt else None,
+        provider_override=ai_config.stt_provider,
+        model_override=ai_config.stt_model,
+        base_url_override=ai_config.stt_base_url,
     )
     return transcript_service.get_transcript(user, session_id)
 
@@ -311,14 +369,23 @@ def generate_improvement(
     session_id: UUID,
     payload: GenerateImprovementRequest,
     user: AuthenticatedUser = Depends(get_current_user),
-    user_gemini_key: str | None = Depends(get_optional_gemini_api_key),
+    ai_config: AIRequestConfig = Depends(get_ai_request_config),
     settings: Settings = Depends(get_settings),
 ) -> TranscriptImprovementResponse:
-    is_gemini_llm = settings.llm_provider.strip().lower() == "gemini"
-    if is_gemini_llm and not user_gemini_key:
+    effective_llm_provider = ai_config.llm_provider or settings.llm_provider
+    is_byok_llm = (
+        ai_config.llm_provider is not None
+        or normalize_provider_id(effective_llm_provider) == "gemini"
+    )
+    if is_byok_llm and not ai_config.llm_api_key:
+        detail = (
+            "Please configure your Gemini API key in AI setup before improving transcripts."
+            if normalize_provider_id(effective_llm_provider) == "gemini"
+            else "Please configure your AI feedback API key in AI setup before improving transcripts."
+        )
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="Please configure your Gemini API key in Gemini setup before improving transcripts.",
+            detail=detail,
         )
 
     transcript = transcript_service.get_transcript(user, session_id)
@@ -332,12 +399,30 @@ def generate_improvement(
         )
 
     try:
-        generated = generate_transcript_improvement(
-            original_text=transcript.original_text,
-            preferences=payload.improvement_preferences,
-            settings=settings,
-            api_key_override=user_gemini_key if is_gemini_llm else None,
-        )
+        if any(
+            v is not None
+            for v in (
+                ai_config.llm_api_key if is_byok_llm else None,
+                ai_config.llm_provider,
+                ai_config.llm_model,
+                ai_config.llm_base_url,
+            )
+        ):
+            generated = generate_transcript_improvement(
+                original_text=transcript.original_text,
+                preferences=payload.improvement_preferences,
+                settings=settings,
+                api_key_override=ai_config.llm_api_key if is_byok_llm else None,
+                provider_override=ai_config.llm_provider,
+                model_override=ai_config.llm_model,
+                base_url_override=ai_config.llm_base_url,
+            )
+        else:
+            generated = generate_transcript_improvement(
+                original_text=transcript.original_text,
+                preferences=payload.improvement_preferences,
+                settings=settings,
+            )
     except LLMConfigurationError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

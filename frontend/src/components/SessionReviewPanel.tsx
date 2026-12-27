@@ -14,9 +14,9 @@ import {
   type BackendTranscript,
 } from '../lib/api'
 import {
-  GEMINI_KEY_CHANGED_EVENT,
-  getGeminiApiKey,
-} from '../lib/geminiKey'
+  AI_CONFIG_CHANGED_EVENT,
+  hasAiSttKey,
+} from '../lib/aiConfig'
 
 interface SessionReviewPanelProps {
   backendSessionId: string | null
@@ -51,20 +51,21 @@ export default function SessionReviewPanel({
   const [improvements, setImprovements] = useState<BackendImprovement[]>([])
   const [analysis, setAnalysis] = useState<BackendSpeechFeedback | null>(null)
   const [tone, setTone] = useState<string>('concise')
-  const [hasGeminiKey, setHasGeminiKey] = useState<boolean>(() =>
-    Boolean(getGeminiApiKey()),
-  )
+  const [hasAiKey, setHasAiKey] = useState<boolean>(() => hasAiSttKey())
 
   const [busyAction, setBusyAction] = useState<string | null>(null)
+  const [historyLoading, setHistoryLoading] = useState<boolean>(
+    () => Boolean(isAuthenticated && backendSessionId && !audioBlob),
+  )
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
   const autoStartedForRef = useRef<string | null>(null)
 
   useEffect(() => {
-    const syncKey = () => setHasGeminiKey(Boolean(getGeminiApiKey()))
-    window.addEventListener(GEMINI_KEY_CHANGED_EVENT, syncKey)
-    return () => window.removeEventListener(GEMINI_KEY_CHANGED_EVENT, syncKey)
+    const syncKey = () => setHasAiKey(hasAiSttKey())
+    window.addEventListener(AI_CONFIG_CHANGED_EVENT, syncKey)
+    return () => window.removeEventListener(AI_CONFIG_CHANGED_EVENT, syncKey)
   }, [])
 
   const audioDownloadUrl = useMemo(() => {
@@ -142,12 +143,16 @@ export default function SessionReviewPanel({
       apiClient.getTranscript(backendSessionId),
       apiClient.listImprovements(backendSessionId),
       apiClient.getSpeechAnalysis(backendSessionId),
-    ]).then(([tRes, impsRes, fbRes]) => {
-      if (cancelled) return
-      if (tRes.status === 'fulfilled') setTranscript(tRes.value)
-      if (impsRes.status === 'fulfilled') setImprovements(impsRes.value.items)
-      if (fbRes.status === 'fulfilled') setAnalysis(fbRes.value)
-    })
+    ])
+      .then(([tRes, impsRes, fbRes]) => {
+        if (cancelled) return
+        if (tRes.status === 'fulfilled') setTranscript(tRes.value)
+        if (impsRes.status === 'fulfilled') setImprovements(impsRes.value.items)
+        if (fbRes.status === 'fulfilled') setAnalysis(fbRes.value)
+      })
+      .finally(() => {
+        if (!cancelled) setHistoryLoading(false)
+      })
 
     return () => {
       cancelled = true
@@ -161,7 +166,7 @@ export default function SessionReviewPanel({
       !isAuthenticated ||
       !backendSessionId ||
       !audioBlob ||
-      !hasGeminiKey ||
+      !hasAiKey ||
       autoStartedForRef.current === backendSessionId
     ) {
       return
@@ -175,7 +180,7 @@ export default function SessionReviewPanel({
     isAuthenticated,
     backendSessionId,
     audioBlob,
-    hasGeminiKey,
+    hasAiKey,
     runDirectTranscription,
   ])
 
@@ -185,7 +190,7 @@ export default function SessionReviewPanel({
         {renderAudioDownload()}
         <p className="text-sm text-ink-soft">
           Sign in to automatically transcribe your speech, generate improved
-          versions, and view deterministic speech metrics.
+          versions, and view your speech metrics.
         </p>
         {onRequestAuth && (
           <button
@@ -311,11 +316,11 @@ export default function SessionReviewPanel({
     <div className="mt-4 w-full max-w-4xl space-y-5 rounded-2xl border border-line bg-surface/80 p-5 text-left sm:p-6">
       {renderAudioDownload()}
 
-      {audioBlob && !hasCompletedTranscript && !hasGeminiKey && (
+      {audioBlob && !hasCompletedTranscript && !hasAiKey && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-cream/70 px-4 py-3 text-xs text-ink-soft">
           <span>
-            Connect your Gemini API key to transcribe this recording and
-            generate improvements.
+            Connect your AI provider to transcribe this recording and generate
+            improvements.
           </span>
           {onOpenGeminiSetup && (
             <button
@@ -323,7 +328,7 @@ export default function SessionReviewPanel({
               onClick={onOpenGeminiSetup}
               className="rounded-full bg-accent px-4 py-1.5 font-semibold text-white hover:bg-accent-deep"
             >
-              Set up Gemini key
+              Set up AI provider
             </button>
           )}
         </div>
@@ -343,13 +348,16 @@ export default function SessionReviewPanel({
           <span>{error}</span>
           <div className="flex flex-wrap items-center gap-2">
             {onOpenGeminiSetup &&
-              error.toLowerCase().includes('gemini api key') && (
+              (error.toLowerCase().includes('api key') ||
+                error.toLowerCase().includes('ai setup') ||
+                error.toLowerCase().includes('model') ||
+                error.toLowerCase().includes('quota')) && (
                 <button
                   type="button"
                   onClick={onOpenGeminiSetup}
                   className="rounded-full border border-accent/40 bg-surface px-3 py-1.5 font-semibold text-accent-deep hover:bg-cream"
                 >
-                  Open Gemini setup
+                  Open AI setup
                 </button>
               )}
             {audioBlob && !hasCompletedTranscript && (
@@ -368,6 +376,24 @@ export default function SessionReviewPanel({
           </div>
         </div>
       )}
+
+      {historyLoading && !audioBlob && !transcript && (
+        <div className="flex items-center gap-2 text-xs text-ink-faint">
+          <Loader2 size={14} className="animate-spin" />
+          <span>Loading session details…</span>
+        </div>
+      )}
+
+      {!historyLoading &&
+        !audioBlob &&
+        !transcript &&
+        !analysis &&
+        !error && (
+          <p className="text-xs italic text-ink-faint">
+            No transcript or speech analysis was saved for this session (it may
+            still be in progress or was recorded without an AI key).
+          </p>
+        )}
 
       {notice && (
         <p className="rounded-xl border border-line bg-cream px-3.5 py-2 text-xs text-ink-soft">
@@ -575,60 +601,193 @@ export default function SessionReviewPanel({
             )}
           </div>
 
-          {analysis && (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-              <div className="rounded-xl border border-line bg-cream/70 p-3">
-                <p className="text-[11px] text-ink-faint">Total words</p>
-                <p className="font-serif text-xl text-ink">
-                  {analysis.total_words}
-                </p>
-              </div>
-              <div className="rounded-xl border border-line bg-cream/70 p-3">
-                <p className="text-[11px] text-ink-faint">Unique words</p>
-                <p className="font-serif text-xl text-ink">
-                  {analysis.unique_words}
-                </p>
-              </div>
-              <div className="rounded-xl border border-line bg-cream/70 p-3">
-                <p className="text-[11px] text-ink-faint">Filler words</p>
-                <p className="font-serif text-xl text-ink">
-                  {analysis.filler_word_count}{' '}
-                  {analysis.filler_word_count === 1 ? 'word' : 'words'}
-                </p>
-              </div>
-              <div
-                className="rounded-xl border border-line bg-cream/70 p-3"
-                title={
-                  analysis.filler_frequency !== null
-                    ? `${Number(analysis.filler_frequency.toFixed(1))}% of all spoken words`
-                    : undefined
-                }
+          {analysis && <SpeechMetricsView analysis={analysis} />}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function statusPillClasses(status?: 'good' | 'watch' | 'improve'): string {
+  if (status === 'good') {
+    return 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+  }
+  if (status === 'improve') {
+    return 'bg-accent/15 text-accent-deep'
+  }
+  return 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+}
+
+function SpeechMetricsView({ analysis }: { analysis: BackendSpeechFeedback }) {
+  const dm = analysis.detailed_metrics ?? {}
+  const concisenessPct =
+    dm.conciseness_pct ??
+    (analysis.total_words > 0
+      ? Number(
+          (
+            ((analysis.total_words - analysis.filler_word_count) /
+              analysis.total_words) *
+            100
+          ).toFixed(1),
+        )
+      : null)
+  const vocabPct =
+    dm.vocabulary_diversity !== undefined
+      ? Math.round(dm.vocabulary_diversity * 100)
+      : analysis.total_words > 0
+        ? Math.round((analysis.unique_words / analysis.total_words) * 100)
+        : null
+
+  const fillerEntries = Object.entries(dm.filler_breakdown ?? {}).sort(
+    (a, b) => b[1] - a[1],
+  )
+  const hedgingEntries = Object.entries(dm.hedging_breakdown ?? {}).sort(
+    (a, b) => b[1] - a[1],
+  )
+  const repeatedWords = dm.top_repeated_words ?? []
+  const takeaways = dm.takeaways ?? []
+
+  return (
+    <div className="space-y-3">
+      {/* Core speaker evaluation metrics */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="rounded-xl border border-line bg-cream/70 p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] font-medium text-ink-faint">
+              Speaking pace
+            </p>
+            {dm.pace_assessment && (
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${statusPillClasses(dm.pace_assessment.status)}`}
               >
-                <p className="text-[11px] text-ink-faint">Filler rate</p>
-                <p className="font-serif text-xl text-ink">
-                  {analysis.filler_frequency !== null
-                    ? `${Number(analysis.filler_frequency.toFixed(1))} per 100 words`
-                    : '—'}
-                </p>
-              </div>
-              <div className="rounded-xl border border-line bg-cream/70 p-3">
-                <p className="text-[11px] text-ink-faint">Speaking rate</p>
-                <p className="font-serif text-xl text-ink">
-                  {analysis.speaking_rate_wpm !== null
-                    ? `${Math.round(analysis.speaking_rate_wpm)} wpm`
-                    : '—'}
-                </p>
-              </div>
-              <div className="rounded-xl border border-line bg-cream/70 p-3">
-                <p className="text-[11px] text-ink-faint">Avg sentence</p>
-                <p className="font-serif text-xl text-ink">
-                  {analysis.average_sentence_length !== null
-                    ? `${analysis.average_sentence_length} words`
-                    : '—'}
-                </p>
-              </div>
+                {dm.pace_assessment.label}
+              </span>
+            )}
+          </div>
+          <p className="mt-1 font-serif text-xl text-ink">
+            {analysis.speaking_rate_wpm !== null
+              ? `${Math.round(analysis.speaking_rate_wpm)} wpm`
+              : '—'}
+          </p>
+          <p className="mt-0.5 text-[11px] text-ink-soft">
+            Target conversational pace: 110–160 WPM
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-line bg-cream/70 p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-[11px] font-medium text-ink-faint">
+              Clarity &amp; fillers
+            </p>
+            {dm.filler_assessment && (
+              <span
+                className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${statusPillClasses(dm.filler_assessment.status)}`}
+              >
+                {dm.filler_assessment.label}
+              </span>
+            )}
+          </div>
+          <p className="mt-1 font-serif text-xl text-ink">
+            {concisenessPct !== null ? `${concisenessPct}% clean` : '—'}
+          </p>
+          <p className="mt-0.5 text-[11px] text-ink-soft">
+            {analysis.filler_word_count}{' '}
+            {analysis.filler_word_count === 1 ? 'filler' : 'fillers'}
+            {analysis.filler_frequency !== null
+              ? ` (${Number(analysis.filler_frequency.toFixed(1))} per 100 words)`
+              : ''}
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-line bg-cream/70 p-3.5">
+          <p className="text-[11px] font-medium text-ink-faint">
+            Vocabulary richness
+          </p>
+          <p className="mt-1 font-serif text-xl text-ink">
+            {vocabPct !== null ? `${vocabPct}% unique` : '—'}
+          </p>
+          <p className="mt-0.5 text-[11px] text-ink-soft">
+            {analysis.unique_words} unique of {analysis.total_words} total words
+          </p>
+        </div>
+
+        <div className="rounded-xl border border-line bg-cream/70 p-3.5">
+          <p className="text-[11px] font-medium text-ink-faint">
+            Sentence rhythm
+          </p>
+          <p className="mt-1 font-serif text-xl text-ink">
+            {analysis.average_sentence_length !== null
+              ? `${analysis.average_sentence_length} words avg`
+              : '—'}
+          </p>
+          <p className="mt-0.5 text-[11px] text-ink-soft">
+            {dm.sentence_stats
+              ? `${dm.sentence_count ?? 0} sentences · longest ${dm.sentence_stats.longest_words}w`
+              : `${dm.sentence_count ?? '—'} sentences`}
+          </p>
+        </div>
+      </div>
+
+      {/* Word habits: fillers, hedging, repeated words */}
+      {(fillerEntries.length > 0 ||
+        hedgingEntries.length > 0 ||
+        repeatedWords.length > 0) && (
+        <div className="rounded-xl border border-line bg-cream/50 p-3.5 space-y-2.5 text-xs">
+          {fillerEntries.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-ink">Fillers used:</span>
+              {fillerEntries.map(([word, count]) => (
+                <span
+                  key={word}
+                  className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11px] text-ink-soft"
+                >
+                  “{word}” ×{count}
+                </span>
+              ))}
             </div>
           )}
+
+          {hedgingEntries.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-ink">Hedging / softeners:</span>
+              {hedgingEntries.map(([word, count]) => (
+                <span
+                  key={word}
+                  className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11px] text-ink-soft"
+                >
+                  “{word}” ×{count}
+                </span>
+              ))}
+            </div>
+          )}
+
+          {repeatedWords.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-semibold text-ink">Repeated words:</span>
+              {repeatedWords.map((item) => (
+                <span
+                  key={item.word}
+                  className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-[11px] text-ink-soft"
+                >
+                  “{item.word}” ×{item.count}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Actionable takeaways */}
+      {takeaways.length > 0 && (
+        <div className="rounded-xl border border-line bg-cream/45 p-3.5">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-ink-soft">
+            Key delivery takeaways
+          </p>
+          <ul className="mt-1.5 list-disc space-y-1 pl-4 text-xs leading-relaxed text-ink-soft">
+            {takeaways.map((tip, i) => (
+              <li key={i}>{tip}</li>
+            ))}
+          </ul>
         </div>
       )}
     </div>

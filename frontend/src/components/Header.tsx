@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import {
   KeyRound,
   LogOut,
   Moon,
-  Settings,
   Sun,
   User,
   Volume2,
@@ -16,8 +15,8 @@ import type { Theme } from '../lib/theme'
 interface HeaderProps {
   theme: Theme
   onToggleTheme: () => void
-  activeView?: 'practice' | 'progress'
-  onNavigate?: (view: 'practice' | 'progress') => void
+  activeView?: 'practice' | 'progress' | 'about'
+  onNavigate?: (view: 'practice' | 'progress' | 'about') => void
   authUser?: AuthUser | null
   onOpenAuth?: () => void
   onSignOut?: () => void
@@ -36,24 +35,14 @@ export default function Header({
   geminiReady = false,
   onOpenGeminiSetup,
 }: HeaderProps) {
-  const [open, setOpen] = useState(false)
+  const [confirmSignOut, setConfirmSignOut] = useState(false)
   const [soundOn, setSoundOn] = useState(isSoundEnabled)
-  const ref = useRef<HTMLDivElement>(null)
 
   function toggleSound() {
     const next = !soundOn
     setSoundEnabled(next)
     setSoundOn(next)
   }
-
-  useEffect(() => {
-    if (!open) return
-    const onClick = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false)
-    }
-    document.addEventListener('mousedown', onClick)
-    return () => document.removeEventListener('mousedown', onClick)
-  }, [open])
 
   const isDark = theme === 'dark'
 
@@ -80,6 +69,15 @@ export default function Header({
         >
           Progress
         </button>
+        <button
+          type="button"
+          onClick={() => onNavigate?.('about')}
+          className={`transition-colors hover:text-ink ${
+            activeView === 'about' ? 'font-medium text-ink' : ''
+          }`}
+        >
+          About
+        </button>
       </nav>
 
       <div className="flex items-center gap-1">
@@ -89,8 +87,8 @@ export default function Header({
             onClick={onOpenGeminiSetup}
             title={
               geminiReady
-                ? 'Gemini API key verified for this session'
-                : 'Configure your Gemini API key'
+                ? 'AI provider verified for this session'
+                : 'Configure your AI provider'
             }
             className={`mr-1 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ${
               geminiReady
@@ -100,7 +98,7 @@ export default function Header({
           >
             <KeyRound size={12} />
             <span className="hidden sm:inline">
-              {geminiReady ? 'Gemini ready' : 'Gemini key'}
+              {geminiReady ? 'AI ready' : 'AI setup'}
             </span>
           </button>
         )}
@@ -108,7 +106,7 @@ export default function Header({
         {authUser ? (
           <button
             type="button"
-            onClick={onSignOut}
+            onClick={() => setConfirmSignOut(true)}
             title={`Signed in as ${authUser.email} (click to sign out)`}
             className="mr-1 inline-flex items-center gap-1.5 rounded-full border border-line bg-surface/70 px-3 py-1.5 text-xs text-ink-soft transition-colors hover:text-ink"
           >
@@ -145,40 +143,63 @@ export default function Header({
           )}
         </button>
 
-        <div className="relative" ref={ref}>
-          <button
-            type="button"
-            aria-label="Settings"
-            aria-expanded={open}
-            onClick={() => setOpen((v) => !v)}
-            className="rounded-full p-2 text-ink-soft transition-colors hover:bg-line/60 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-          >
-            <Settings size={18} strokeWidth={1.75} />
-          </button>
+        <button
+          type="button"
+          onClick={toggleSound}
+          aria-label={soundOn ? 'Mute sound' : 'Unmute sound'}
+          aria-pressed={!soundOn}
+          title={
+            soundOn
+              ? 'Sound on (click to mute)'
+              : 'Sound off (click to unmute)'
+          }
+          className="rounded-full p-2 text-ink-soft transition-colors hover:bg-line/60 hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        >
+          {soundOn ? (
+            <Volume2 size={18} strokeWidth={1.75} />
+          ) : (
+            <VolumeX size={18} strokeWidth={1.75} />
+          )}
+        </button>
+      </div>
 
-          {open && (
-            <div className="absolute right-0 top-full z-10 mt-2 w-52 rounded-xl border border-line bg-surface/95 p-1.5 shadow-lg backdrop-blur">
+      {confirmSignOut && authUser && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm sign out"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-line bg-surface p-6 shadow-xl">
+            <h2 className="font-serif text-xl text-ink">Sign out?</h2>
+            <p className="mt-2 text-xs leading-relaxed text-ink-soft">
+              You’re signed in as{' '}
+              <span className="font-medium text-ink">{authUser.email}</span>.
+              Signing out will also clear your AI API keys from this browser
+              tab.
+            </p>
+            <div className="mt-5 flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={toggleSound}
-                className="flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm text-ink transition-colors hover:bg-line/50"
+                onClick={() => setConfirmSignOut(false)}
+                className="rounded-full border border-line bg-cream px-4 py-2 text-xs font-semibold text-ink transition-colors hover:bg-surface"
               >
-                <span className="inline-flex items-center gap-2">
-                  {soundOn ? (
-                    <Volume2 size={15} strokeWidth={1.75} />
-                  ) : (
-                    <VolumeX size={15} strokeWidth={1.75} />
-                  )}
-                  Sound
-                </span>
-                <span className="text-xs text-ink-faint">
-                  {soundOn ? 'On' : 'Off'}
-                </span>
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmSignOut(false)
+                  onSignOut?.()
+                }}
+                className="rounded-full bg-accent px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-accent-deep"
+              >
+                Sign out
               </button>
             </div>
-          )}
+          </div>
         </div>
-      </div>
+      )}
     </header>
   )
 }

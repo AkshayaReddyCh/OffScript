@@ -1,10 +1,10 @@
 import type { ModeId } from '../data/questions'
+import { getAiRequestHeaders, type ProviderInfo } from './aiConfig'
 import {
   clearExpiredAuthSession,
   getValidAccessToken,
   refreshAccessToken,
 } from './auth'
-import { getGeminiApiKey } from './geminiKey'
 
 export type BackendMode = 'off_the_cuff' | 'deep_research'
 export type BackendSpeakingStatus =
@@ -136,7 +136,26 @@ export interface BackendSpeechFeedback {
   detailed_metrics: {
     sentence_count?: number
     vocabulary_diversity?: number
+    conciseness_pct?: number | null
     filler_breakdown?: Record<string, number>
+    hedging_count?: number
+    hedging_breakdown?: Record<string, number>
+    top_repeated_words?: Array<{ word: string; count: number }>
+    pace_assessment?: {
+      label: string
+      status: 'good' | 'watch' | 'improve'
+      note: string
+    } | null
+    filler_assessment?: {
+      label: string
+      status: 'good' | 'watch' | 'improve'
+    } | null
+    sentence_stats?: {
+      shortest_words: number
+      longest_words: number
+      long_sentences_over_30_words: number
+    }
+    takeaways?: string[]
   }
   analysis_version: string
   analyzed_at: string
@@ -378,10 +397,10 @@ export const apiClient = {
   ): Promise<TranscriptPipelineResponse> {
     const form = new FormData()
     form.append('file', blob, 'recording.webm')
-    const geminiKey = getGeminiApiKey()
+    const aiHeaders = getAiRequestHeaders()
     return apiRequest(`/api/v1/speaking-sessions/${sessionId}/transcribe-audio`, {
       method: 'POST',
-      headers: geminiKey ? { 'X-Gemini-Api-Key': geminiKey } : undefined,
+      headers: Object.keys(aiHeaders).length ? aiHeaders : undefined,
       body: form,
     })
   },
@@ -394,10 +413,10 @@ export const apiClient = {
       retain_recording: boolean
     },
   ): Promise<BackendTranscript> {
-    const geminiKey = getGeminiApiKey()
+    const aiHeaders = getAiRequestHeaders()
     return apiRequest(`/api/v1/speaking-sessions/${sessionId}/transcribe`, {
       method: 'POST',
-      headers: geminiKey ? { 'X-Gemini-Api-Key': geminiKey } : undefined,
+      headers: Object.keys(aiHeaders).length ? aiHeaders : undefined,
       body: JSON.stringify(payload),
     })
   },
@@ -419,12 +438,12 @@ export const apiClient = {
     preferences: Record<string, unknown>,
     isSelected = true,
   ): Promise<BackendImprovement> {
-    const geminiKey = getGeminiApiKey()
+    const aiHeaders = getAiRequestHeaders()
     return apiRequest(
       `/api/v1/speaking-sessions/${sessionId}/transcript/improvements/generate`,
       {
         method: 'POST',
-        headers: geminiKey ? { 'X-Gemini-Api-Key': geminiKey } : undefined,
+        headers: Object.keys(aiHeaders).length ? aiHeaders : undefined,
         body: JSON.stringify({
           improvement_preferences: preferences,
           is_selected: isSelected,
@@ -452,6 +471,34 @@ export const apiClient = {
 
   getProgressSummary(): Promise<ProgressSummary> {
     return apiRequest('/api/v1/progress/summary')
+  },
+
+  listAiProviders(): Promise<{ providers: ProviderInfo[] }> {
+    return apiRequest('/api/v1/ai/providers')
+  },
+
+  validateAiKey(params: {
+    capability: 'stt' | 'llm'
+    provider: string
+    model?: string
+    base_url?: string
+    apiKey: string
+  }): Promise<{
+    valid: boolean
+    message: string
+    provider: string
+    model: string
+  }> {
+    return apiRequest('/api/v1/ai/validate', {
+      method: 'POST',
+      headers: { 'X-AI-Api-Key': params.apiKey },
+      body: JSON.stringify({
+        capability: params.capability,
+        provider: params.provider,
+        model: params.model,
+        base_url: params.base_url,
+      }),
+    })
   },
 
   validateGeminiKey(

@@ -1,4 +1,4 @@
-import { clearGeminiApiKey } from './geminiKey'
+import { clearAiConfig } from './aiConfig'
 
 export interface AuthUser {
   id: string
@@ -11,6 +11,12 @@ export interface AuthSession {
   expiresAt: number
   user: AuthUser
 }
+
+export type AuthRedirectResult =
+  | { kind: 'none' }
+  | { kind: 'signed_in'; session: AuthSession }
+  | { kind: 'oauth_error'; error: string }
+  | { kind: 'recovery'; accessToken?: string; error?: string }
 
 const AUTH_STORAGE_KEY = 'offscript:auth_session'
 export const AUTH_EXPIRED_EVENT = 'offscript:auth-expired'
@@ -128,7 +134,9 @@ export async function signUpWithPassword(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify(
-      redirectTo ? { email, password, email_redirect_to: redirectTo } : { email, password },
+      redirectTo
+        ? { email, password, email_redirect_to: redirectTo }
+        : { email, password },
     ),
   })
   const body = await res.json().catch(() => ({}))
@@ -148,11 +156,188 @@ export async function signUpWithPassword(
   return { session: null, confirmationRequired: true }
 }
 
+export function signInWithGoogle(): void {
+  const cfg = getSupabaseConfig()
+  if (!cfg) {
+    throw new Error('Supabase Auth is not configured in frontend environment.')
+  }
+  const redirectTo =
+    typeof window !== 'undefined' ? window.location.origin : ''
+  const params = new URLSearchParams({
+    provider: 'google',
+    redirect_to: redirectTo,
+  })
+  window.location.assign(`${cfg.url}/auth/v1/authorize?${params.toString()}`)
+}
+
+export async function requestPasswordReset(email: string): Promise<void> {
+  const cfg = getSupabaseConfig()
+  if (!cfg) {
+    throw new Error('Supabase Auth is not configured in frontend environment.')
+  }
+  const redirectTo =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/reset-password`
+      : ''
+  const url = redirectTo
+    ? `${cfg.url}/auth/v1/recover?redirect_to=${encodeURIComponent(redirectTo)}`
+    : `${cfg.url}/auth/v1/recover`
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      apikey: cfg.anonKey,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ email }),
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}))
+    throw new Error(
+      body.error_description ||
+        body.msg ||
+        body.message ||
+        'Unable to send password reset email.',
+    )
+  }
+}
+
+export async function updatePasswordWithRecoveryToken(
+  accessToken: string,
+  newPassword: string,
+): Promise<void> {
+  const cfg = getSupabaseConfig()
+  if (!cfg) {
+    throw new Error('Supabase Auth is not configured in frontend environment.')
+  }
+  const res = await fetch(`${cfg.url}/auth/v1/user`, {
+    method: 'PUT',
+    headers: {
+      apikey: cfg.anonKey,
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ password: newPassword }),
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(
+      body.error_description ||
+        body.msg ||
+        body.message ||
+        'Unable to update password. Your reset link may have expired.',
+    )
+  }
+}
+
+function formatOAuthError(rawError: string | null, rawDesc: string | null): string {
+  const msg = (rawDesc || rawError || '').replace(/\+/g, ' ').trim()
+  if (!msg) return 'Authentication could not be completed. Please try again.'
+  if (msg.toLowerCase().includes('expired') || msg.toLowerCase().includes('otp_expired')) {
+    return 'This link has expired or is no longer valid.'
+  }
+  return msg
+}
+
+export async function consumeAuthRedirectFromUrl(): Promise<AuthRedirectResult> {
+  if (typeof window === 'undefined') return { kind: 'none' }
+
+  const hashParams = new URLSearchParams(
+    window.location.hash.startsWith('#')
+      ? window.location.hash.slice(1)
+      : window.location.hash,
+  )
+  const searchParams = new URLSearchParams(window.location.search)
+
+  const isResetPath = window.location.pathname === '/reset-password'
+  const typeParam = hashParams.get('type') || searchParams.get('type')
+  const errorParam = hashParams.get('error') || searchParams.get('error')
+  const errorDesc =
+    hashParams.get('error_description') ||
+    searchParams.get('error_description')
+
+  if (errorParam || errorDesc) {
+    const cleanPath = isResetPath ? '/reset-password' : window.location.pathname
+    window.history.replaceState(null, '', cleanPath)
+    const formatted = formatOAuthError(errorParam, errorDesc)
+    if (isResetPath || typeParam === 'recovery') {
+      return { kind: 'recovery', error: formatted }
+    }
+    return { kind: 'oauth_error', error: formatted }
+  }
+
+  const accessToken = hashParams.get('access_token')
+  const refreshToken = hashParams.get('refresh_token') ?? ''
+  const expiresInRaw = hashParams.get('expires_in')
+
+  if (accessToken) {
+    if (typeParam === 'recovery' || isResetPath) {
+      window.history.replaceState(null, '', '/reset-password')
+      return { kind: 'recovery', accessToken }
+    }
+
+    const cfg = getSupabaseConfig()
+    window.history.replaceState(null, '', window.location.pathname)
+    if (!cfg) {
+      return {
+        kind: 'oauth_error',
+        error: 'Supabase Auth is not configured in frontend environment.',
+      }
+    }
+
+    try {
+      const userRes = await fetch(`${cfg.url}/auth/v1/user`, {
+        headers: {
+          apikey: cfg.anonKey,
+          Authorization: `Bearer ${accessToken}`,
+        },
+      })
+      if (!userRes.ok) {
+        return {
+          kind: 'oauth_error',
+          error: 'Google sign-in failed while verifying your account.',
+        }
+      }
+      const userBody = await userRes.json()
+      if (!userBody?.id) {
+        return {
+          kind: 'oauth_error',
+          error: 'Google sign-in did not return a valid user account.',
+        }
+      }
+      const expiresIn = expiresInRaw ? Number(expiresInRaw) : 3600
+      const session = toAuthSession({
+        access_token: accessToken,
+        refresh_token: refreshToken,
+        expires_in: Number.isFinite(expiresIn) ? expiresIn : 3600,
+        user: { id: userBody.id, email: userBody.email },
+      })
+      persistAuthSession(session)
+      return { kind: 'signed_in', session }
+    } catch {
+      return {
+        kind: 'oauth_error',
+        error: 'Network error completing Google sign-in. Please try again.',
+      }
+    }
+  }
+
+  if (isResetPath) {
+    return {
+      kind: 'recovery',
+      error:
+        'This password reset link is invalid or has expired. Please request a new one.',
+    }
+  }
+
+  return { kind: 'none' }
+}
+
 export async function signOut(): Promise<void> {
   const cfg = getSupabaseConfig()
   const current = loadAuthSession()
   persistAuthSession(null)
-  clearGeminiApiKey()
+  clearAiConfig()
   if (!cfg || !current) return
   try {
     await fetch(`${cfg.url}/auth/v1/logout`, {
@@ -209,7 +394,7 @@ export async function refreshAccessToken(): Promise<string | null> {
 
 export function clearExpiredAuthSession(): void {
   persistAuthSession(null)
-  clearGeminiApiKey()
+  clearAiConfig()
   notifyAuthExpired()
 }
 

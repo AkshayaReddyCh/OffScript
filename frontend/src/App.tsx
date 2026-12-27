@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
+import AboutView from './components/AboutView'
+import AiSetupModal from './components/AiSetupModal'
 import AuthModal from './components/AuthModal'
 import DeepResearchSession from './components/DeepResearchSession'
-import GeminiSetupModal from './components/GeminiSetupModal'
 import Header from './components/Header'
 import ProgressView from './components/ProgressView'
+import ResetPasswordView from './components/ResetPasswordView'
 import SpeakingSession from './components/SpeakingSession'
 import TopicArea from './components/TopicArea'
 import {
@@ -13,15 +15,16 @@ import {
 } from './components/Selectors'
 import type { ModeId } from './data/questions'
 import {
+  AI_CONFIG_CHANGED_EVENT,
+  isAiReady,
+} from './lib/aiConfig'
+import {
   AUTH_EXPIRED_EVENT,
+  consumeAuthRedirectFromUrl,
   loadAuthSession,
   signOut,
   type AuthSession,
 } from './lib/auth'
-import {
-  GEMINI_KEY_CHANGED_EVENT,
-  isGeminiKeyVerified,
-} from './lib/geminiKey'
 import { createRecordId, sessionStore } from './lib/persistence'
 import {
   applyTheme,
@@ -47,17 +50,22 @@ export default function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme)
   const [mode, setMode] = useState<ModeId>('off-the-cuff')
   const [categoryId, setCategoryId] = useState('general')
-  const [activeView, setActiveView] = useState<'practice' | 'progress'>(
-    'practice',
+  const [activeView, setActiveView] = useState<'practice' | 'progress' | 'about'>(
+    'about',
   )
   const [authSession, setAuthSession] = useState<AuthSession | null>(
     loadAuthSession,
   )
   const [authModalOpen, setAuthModalOpen] = useState(false)
-  const [geminiModalOpen, setGeminiModalOpen] = useState(false)
-  const [geminiReady, setGeminiReady] = useState<boolean>(() =>
-    isGeminiKeyVerified(),
-  )
+  const [authModalMode, setAuthModalMode] = useState<'signin' | 'signup' | 'forgot'>('signin')
+  const [authModalError, setAuthModalError] = useState<string | null>(null)
+  const [recoveryState, setRecoveryState] = useState<{
+    active: boolean
+    accessToken?: string
+    error?: string
+  }>({ active: false })
+  const [aiModalOpen, setAiModalOpen] = useState(false)
+  const [aiReady, setAiReady] = useState<boolean>(() => isAiReady())
 
   // Independent duration settings preserved across mode switches
   const [offTheCuffDuration, setOffTheCuffDuration] = useState(1)
@@ -71,17 +79,38 @@ export default function App() {
   }, [theme])
 
   useEffect(() => {
+    let cancelled = false
+    void consumeAuthRedirectFromUrl().then((result) => {
+      if (cancelled) return
+      if (result.kind === 'signed_in') {
+        setAuthSession(result.session)
+        setAuthModalOpen(false)
+        setAuthModalError(null)
+      } else if (result.kind === 'oauth_error') {
+        setAuthModalMode('signin')
+        setAuthModalError(result.error)
+        setAuthModalOpen(true)
+      } else if (result.kind === 'recovery') {
+        setRecoveryState({
+          active: true,
+          accessToken: result.accessToken,
+          error: result.error,
+        })
+      }
+    })
+
     const onExpired = () => {
       setAuthSession(null)
     }
-    const onGeminiChanged = () => {
-      setGeminiReady(isGeminiKeyVerified())
+    const onAiChanged = () => {
+      setAiReady(isAiReady())
     }
     window.addEventListener(AUTH_EXPIRED_EVENT, onExpired)
-    window.addEventListener(GEMINI_KEY_CHANGED_EVENT, onGeminiChanged)
+    window.addEventListener(AI_CONFIG_CHANGED_EVENT, onAiChanged)
     return () => {
+      cancelled = true
       window.removeEventListener(AUTH_EXPIRED_EVENT, onExpired)
-      window.removeEventListener(GEMINI_KEY_CHANGED_EVENT, onGeminiChanged)
+      window.removeEventListener(AI_CONFIG_CHANGED_EVENT, onAiChanged)
     }
   }, [])
 
@@ -98,6 +127,24 @@ export default function App() {
 
   const isAuthenticated = authSession !== null
 
+  if (recoveryState.active) {
+    return (
+      <ResetPasswordView
+        accessToken={recoveryState.accessToken}
+        initialError={recoveryState.error}
+        onDone={(openSignIn, openForgot) => {
+          setRecoveryState({ active: false })
+          window.history.replaceState(null, '', '/')
+          if (openSignIn) {
+            setAuthModalMode(openForgot ? 'forgot' : 'signin')
+            setAuthModalError(null)
+            setAuthModalOpen(true)
+          }
+        }}
+      />
+    )
+  }
+
   if (session?.mode === 'off-the-cuff') {
     return (
       <>
@@ -106,8 +153,12 @@ export default function App() {
           durationMinutes={session.durationMinutes}
           onExit={() => setSession(null)}
           isAuthenticated={isAuthenticated}
-          onRequestAuth={() => setAuthModalOpen(true)}
-          onOpenGeminiSetup={() => setGeminiModalOpen(true)}
+          onRequestAuth={() => {
+            setAuthModalMode('signin')
+            setAuthModalError(null)
+            setAuthModalOpen(true)
+          }}
+          onOpenGeminiSetup={() => setAiModalOpen(true)}
           onComplete={(result) => {
             sessionStore.saveSpeakingSession({
               id: createRecordId('spk'),
@@ -124,15 +175,24 @@ export default function App() {
         />
         {authModalOpen && (
           <AuthModal
-            onClose={() => setAuthModalOpen(false)}
+            initialMode={authModalMode}
+            initialError={authModalError}
+            onClose={() => {
+              setAuthModalOpen(false)
+              setAuthModalError(null)
+            }}
             onAuthenticated={setAuthSession}
           />
         )}
-        {geminiModalOpen && (
-          <GeminiSetupModal
+        {aiModalOpen && (
+          <AiSetupModal
             isAuthenticated={isAuthenticated}
-            onClose={() => setGeminiModalOpen(false)}
-            onRequestAuth={() => setAuthModalOpen(true)}
+            onClose={() => setAiModalOpen(false)}
+            onRequestAuth={() => {
+              setAuthModalMode('signin')
+              setAuthModalError(null)
+              setAuthModalOpen(true)
+            }}
           />
         )}
       </>
@@ -150,20 +210,33 @@ export default function App() {
           onSpeakingDurationChange={setResearchSpeakingDuration}
           onExit={() => setSession(null)}
           isAuthenticated={isAuthenticated}
-          onRequestAuth={() => setAuthModalOpen(true)}
-          onOpenGeminiSetup={() => setGeminiModalOpen(true)}
+          onRequestAuth={() => {
+            setAuthModalMode('signin')
+            setAuthModalError(null)
+            setAuthModalOpen(true)
+          }}
+          onOpenGeminiSetup={() => setAiModalOpen(true)}
         />
         {authModalOpen && (
           <AuthModal
-            onClose={() => setAuthModalOpen(false)}
+            initialMode={authModalMode}
+            initialError={authModalError}
+            onClose={() => {
+              setAuthModalOpen(false)
+              setAuthModalError(null)
+            }}
             onAuthenticated={setAuthSession}
           />
         )}
-        {geminiModalOpen && (
-          <GeminiSetupModal
+        {aiModalOpen && (
+          <AiSetupModal
             isAuthenticated={isAuthenticated}
-            onClose={() => setGeminiModalOpen(false)}
-            onRequestAuth={() => setAuthModalOpen(true)}
+            onClose={() => setAiModalOpen(false)}
+            onRequestAuth={() => {
+              setAuthModalMode('signin')
+              setAuthModalError(null)
+              setAuthModalOpen(true)
+            }}
           />
         )}
       </>
@@ -198,20 +271,30 @@ export default function App() {
         activeView={activeView}
         onNavigate={setActiveView}
         authUser={authSession?.user ?? null}
-        onOpenAuth={() => setAuthModalOpen(true)}
+        onOpenAuth={() => {
+          setAuthModalMode('signin')
+          setAuthModalError(null)
+          setAuthModalOpen(true)
+        }}
         onSignOut={() => {
           void handleSignOut()
         }}
-        geminiReady={geminiReady}
-        onOpenGeminiSetup={() => setGeminiModalOpen(true)}
+        geminiReady={aiReady}
+        onOpenGeminiSetup={() => setAiModalOpen(true)}
       />
 
       {activeView === 'progress' ? (
         <ProgressView
           isAuthenticated={isAuthenticated}
           onBack={() => setActiveView('practice')}
-          onRequestAuth={() => setAuthModalOpen(true)}
+          onRequestAuth={() => {
+            setAuthModalMode('signin')
+            setAuthModalError(null)
+            setAuthModalOpen(true)
+          }}
         />
+      ) : activeView === 'about' ? (
+        <AboutView onGoHome={() => setActiveView('practice')} />
       ) : (
         <>
           <div className="px-6 text-center sm:px-10">
@@ -264,15 +347,24 @@ export default function App() {
 
       {authModalOpen && (
         <AuthModal
-          onClose={() => setAuthModalOpen(false)}
+          initialMode={authModalMode}
+          initialError={authModalError}
+          onClose={() => {
+            setAuthModalOpen(false)
+            setAuthModalError(null)
+          }}
           onAuthenticated={setAuthSession}
         />
       )}
-      {geminiModalOpen && (
-        <GeminiSetupModal
+      {aiModalOpen && (
+        <AiSetupModal
           isAuthenticated={isAuthenticated}
-          onClose={() => setGeminiModalOpen(false)}
-          onRequestAuth={() => setAuthModalOpen(true)}
+          onClose={() => setAiModalOpen(false)}
+          onRequestAuth={() => {
+            setAuthModalMode('signin')
+            setAuthModalError(null)
+            setAuthModalOpen(true)
+          }}
         />
       )}
     </div>

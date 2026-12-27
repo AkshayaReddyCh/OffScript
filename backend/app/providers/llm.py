@@ -6,16 +6,23 @@ from typing import Any
 import httpx
 
 from app.core.config import Settings
+from app.providers.registry import (
+    Capability,
+    get_provider_spec,
+    normalize_provider_id,
+    resolve_base_url,
+)
 
 logger = logging.getLogger(__name__)
 
 PROMPT_VERSION = "v1.0"
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
+ANTHROPIC_VERSION = "2023-06-01"
 
 
 class LLMConfigurationError(RuntimeError):
-    """Raised when the LLM provider is not configured."""
+    """Raised when the LLM provider is not configured or credentials/model are invalid."""
 
 
 class LLMExecutionError(RuntimeError):
@@ -71,7 +78,9 @@ def _clean_feedback_list(value: Any) -> list[str]:
     return [str(item).strip() for item in value if str(item).strip()][:5]
 
 
-def _parse_improvement_payload(raw_text: str) -> tuple[str, ImprovementFeedback | None]:
+def _parse_improvement_payload(
+    raw_text: str,
+) -> tuple[str, ImprovementFeedback | None]:
     stripped = raw_text.strip()
     candidate = stripped
     if candidate.startswith("```"):
@@ -103,14 +112,70 @@ def _parse_improvement_payload(raw_text: str) -> tuple[str, ImprovementFeedback 
     return improved, None
 
 
+def _safe_provider_error(response: httpx.Response) -> str:
+    try:
+        data = response.json()
+    except Exception:
+        return ""
+    if isinstance(data, dict):
+        err = data.get("error")
+        if isinstance(err, dict) and err.get("message"):
+            return str(err["message"])[:200]
+        if isinstance(err, str):
+            return err[:200]
+        if data.get("message"):
+            return str(data["message"])[:200]
+    return ""
+
+
+def _raise_llm_http_error(
+    exc: httpx.HTTPStatusError,
+    provider_label: str,
+    model: str,
+) -> None:
+    code = exc.response.status_code
+    detail = _safe_provider_error(exc.response)
+    lowered = detail.lower()
+    logger.error("%s LLM HTTP status error: %s", provider_label, code)
+
+    if code in (401, 403):
+        raise LLMConfigurationError(
+            f"Your {provider_label} API key is invalid or unauthorized. Please check your AI setup."
+        ) from exc
+    if code == 404 or ("model" in lowered and ("not found" in lowered or "does not exist" in lowered)):
+        raise LLMConfigurationError(
+            f"The model '{model}' is not supported or unavailable for {provider_label}."
+        ) from exc
+    if code == 400:
+        if "api key" in lowered or "invalid key" in lowered or "authentication" in lowered:
+            raise LLMConfigurationError(
+                f"Your {provider_label} API key is invalid. Please check your AI setup."
+            ) from exc
+        if "model" in lowered:
+            raise LLMConfigurationError(
+                f"The model '{model}' is not supported by {provider_label}."
+            ) from exc
+        raise LLMExecutionError(
+            f"{provider_label} rejected the transcript improvement request."
+        ) from exc
+    if code == 429:
+        raise LLMExecutionError(
+            f"{provider_label} quota exceeded or rate-limited. Please check your provider billing or quota."
+        ) from exc
+    raise LLMExecutionError(
+        f"{provider_label} transcript improvement failed (HTTP {code})."
+    ) from exc
+
+
 def _improve_with_gemini(
     system_prompt: str,
     user_prompt: str,
-    settings: Settings,
+    base_url: str,
+    model: str,
     api_key: str,
+    provider_id: str,
 ) -> ImprovementResult:
-    base_url = _resolve_gemini_base_url(settings.llm_api_base_url)
-    url = f"{base_url}/models/{settings.llm_model}:generateContent"
+    url = f"{base_url}/models/{model}:generateContent"
     headers = {
         "x-goog-api-key": api_key,
         "Content-Type": "application/json",
@@ -130,36 +195,292 @@ def _improve_with_gemini(
             response.raise_for_status()
             payload = response.json()
     except httpx.HTTPStatusError as exc:
-        code = exc.response.status_code
-        logger.error("Gemini LLM HTTP status error: %s", code)
-        if code in (400, 401, 403):
-            raise LLMConfigurationError(
-                "Your Gemini API key is invalid or unauthorized. Please update it in Gemini setup."
-            ) from exc
-        if code == 429:
-            raise LLMExecutionError(
-                "Gemini API quota exceeded or rate-limited. Please check your Google AI Studio quota."
-            ) from exc
-        raise LLMExecutionError("Transcript improvement generation failed.") from exc
+        _raise_llm_http_error(exc, "Google Gemini", model)
     except httpx.HTTPError as exc:
         logger.error("Gemini LLM HTTP error: %s", type(exc).__name__)
-        raise LLMExecutionError("Transcript improvement generation failed.") from exc
+        raise LLMExecutionError("Network error reaching Google Gemini.") from exc
     except Exception as exc:
         logger.exception("Unexpected error during Gemini LLM improvement")
         raise LLMExecutionError("Transcript improvement generation failed.") from exc
 
     raw_output = _extract_gemini_text(payload)
     if not raw_output:
-        raise LLMExecutionError("LLM provider returned empty content.")
+        raise LLMExecutionError("Google Gemini returned empty content.")
 
     improved, feedback = _parse_improvement_payload(raw_output)
     return ImprovementResult(
         improved_text=improved,
-        provider=settings.llm_provider,
-        model=settings.llm_model,
+        provider=provider_id,
+        model=model,
         prompt_version=PROMPT_VERSION,
         feedback=feedback,
     )
+
+
+def _improve_with_anthropic(
+    system_prompt: str,
+    user_prompt: str,
+    base_url: str,
+    model: str,
+    api_key: str,
+    provider_id: str,
+) -> ImprovementResult:
+    url = f"{base_url.rstrip('/')}/messages"
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": ANTHROPIC_VERSION,
+        "Content-Type": "application/json",
+    }
+    body = {
+        "model": model,
+        "max_tokens": 2048,
+        "temperature": 0.3,
+        "system": system_prompt,
+        "messages": [{"role": "user", "content": user_prompt}],
+    }
+
+    try:
+        with httpx.Client(timeout=60.0) as client:
+            response = client.post(url, headers=headers, json=body)
+            response.raise_for_status()
+            payload = response.json()
+    except httpx.HTTPStatusError as exc:
+        _raise_llm_http_error(exc, "Anthropic", model)
+    except httpx.HTTPError as exc:
+        logger.error("Anthropic LLM HTTP error: %s", type(exc).__name__)
+        raise LLMExecutionError("Network error reaching Anthropic.") from exc
+    except Exception as exc:
+        logger.exception("Unexpected error during Anthropic LLM improvement")
+        raise LLMExecutionError("Transcript improvement generation failed.") from exc
+
+    content_blocks = payload.get("content")
+    if not isinstance(content_blocks, list):
+        raise LLMExecutionError("Anthropic returned an unexpected response.")
+    texts = [
+        str(block.get("text", ""))
+        for block in content_blocks
+        if isinstance(block, dict) and block.get("type") == "text" and block.get("text")
+    ]
+    raw_output = "\n".join(texts).strip()
+    if not raw_output:
+        raise LLMExecutionError("Anthropic returned empty content.")
+
+    improved, feedback = _parse_improvement_payload(raw_output)
+    return ImprovementResult(
+        improved_text=improved,
+        provider=provider_id,
+        model=model,
+        prompt_version=PROMPT_VERSION,
+        feedback=feedback,
+    )
+
+
+def _improve_with_openai_compatible(
+    system_prompt: str,
+    user_prompt: str,
+    base_url: str,
+    model: str,
+    api_key: str,
+    provider_id: str,
+    provider_label: str,
+) -> ImprovementResult:
+    url = f"{base_url.rstrip('/')}/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    body = {
+        "model": model,
+        "temperature": 0.3,
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_prompt},
+        ],
+    }
+
+    try:
+        with httpx.Client(timeout=60.0) as client:
+            response = client.post(url, headers=headers, json=body)
+            response.raise_for_status()
+            payload = response.json()
+    except httpx.HTTPStatusError as exc:
+        _raise_llm_http_error(exc, provider_label, model)
+    except httpx.HTTPError as exc:
+        logger.error("%s LLM HTTP error: %s", provider_label, type(exc).__name__)
+        raise LLMExecutionError(
+            f"Network error reaching {provider_label}."
+        ) from exc
+    except Exception as exc:
+        logger.exception("Unexpected error during %s LLM improvement", provider_label)
+        raise LLMExecutionError("Transcript improvement generation failed.") from exc
+
+    try:
+        raw_output = str(payload["choices"][0]["message"]["content"]).strip()
+    except (KeyError, IndexError, TypeError) as exc:
+        raise LLMExecutionError(
+            f"{provider_label} returned an unexpected response."
+        ) from exc
+
+    if not raw_output:
+        raise LLMExecutionError(f"{provider_label} returned empty content.")
+
+    improved, feedback = _parse_improvement_payload(raw_output)
+    return ImprovementResult(
+        improved_text=improved,
+        provider=provider_id,
+        model=model,
+        prompt_version=PROMPT_VERSION,
+        feedback=feedback,
+    )
+
+
+def _format_validation_http_error(
+    exc: httpx.HTTPStatusError,
+    provider_label: str,
+    model: str,
+) -> str:
+    code = exc.response.status_code
+    detail = _safe_provider_error(exc.response)
+    lowered = detail.lower()
+    logger.info("%s key validation failed with status %s", provider_label, code)
+
+    if code in (401, 403):
+        return f"Invalid {provider_label} API key or permission denied."
+    if code == 404 or ("model" in lowered and ("not found" in lowered or "does not exist" in lowered)):
+        return f"Model '{model}' is unsupported or unavailable for this {provider_label} API key."
+    if code == 429:
+        return f"{provider_label} quota exceeded or rate-limited. Check your provider billing or quota."
+    if code == 400:
+        if "api key" in lowered or "invalid key" in lowered or "authentication" in lowered:
+            return f"Invalid {provider_label} API key or permission denied."
+        if "model" in lowered:
+            return f"Model '{model}' is unsupported by {provider_label}."
+        return f"{provider_label} rejected the validation request."
+    return f"Unable to verify {provider_label} API key (HTTP {code})."
+
+
+def validate_provider_api_key(
+    provider: str,
+    capability: Capability,
+    api_key: str,
+    model: str | None,
+    base_url: str | None,
+    settings: Settings,
+) -> tuple[bool, str]:
+    """Validate a user-supplied API key and model against the selected provider."""
+    cleaned = api_key.strip()
+    provider_id = normalize_provider_id(provider)
+    spec = get_provider_spec(provider_id)
+    if spec is None:
+        return False, f"Unsupported AI provider: {provider}."
+
+    if capability == "stt" and not spec.supports_stt:
+        return False, f"{spec.label} does not support speech-to-text transcription."
+    if capability == "llm" and not spec.supports_llm:
+        return False, f"{spec.label} does not support AI feedback generation."
+
+    if not cleaned:
+        return False, f"Please enter a {spec.label} API key."
+
+    default_model = spec.default_stt_model if capability == "stt" else spec.default_llm_model
+    effective_model = (model or "").strip() or (default_model or "")
+    if not effective_model:
+        return False, f"Please select a model for {spec.label}."
+
+    try:
+        if provider_id == "gemini":
+            effective_base = _resolve_gemini_base_url(
+                base_url or settings.llm_api_base_url
+            )
+        else:
+            effective_base = resolve_base_url(provider_id, base_url)
+    except ValueError as exc:
+        return False, str(exc)
+
+    try:
+        with httpx.Client(timeout=15.0) as client:
+            if provider_id == "gemini":
+                url = f"{effective_base}/models/{effective_model}:generateContent"
+                res = client.post(
+                    url,
+                    headers={
+                        "x-goog-api-key": cleaned,
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "contents": [{"role": "user", "parts": [{"text": "Reply with OK."}]}],
+                        "generationConfig": {"maxOutputTokens": 4, "temperature": 0.0},
+                    },
+                )
+                res.raise_for_status()
+                return True, f"{spec.label} API key and model '{effective_model}' verified."
+
+            if provider_id == "anthropic":
+                url = f"{effective_base.rstrip('/')}/messages"
+                res = client.post(
+                    url,
+                    headers={
+                        "x-api-key": cleaned,
+                        "anthropic-version": ANTHROPIC_VERSION,
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": effective_model,
+                        "max_tokens": 4,
+                        "messages": [{"role": "user", "content": "Reply with OK."}],
+                    },
+                )
+                res.raise_for_status()
+                return True, f"Anthropic API key and model '{effective_model}' verified."
+
+            if provider_id == "deepgram":
+                url = f"{effective_base.rstrip('/')}/projects"
+                res = client.get(
+                    url,
+                    headers={"Authorization": f"Token {cleaned}"},
+                )
+                res.raise_for_status()
+                if spec.stt_models and effective_model not in spec.stt_models:
+                    return (
+                        False,
+                        f"Model '{effective_model}' is not in Deepgram's supported models ({', '.join(spec.stt_models)}).",
+                    )
+                return True, f"Deepgram API key and model '{effective_model}' verified."
+
+            # OpenAI, Groq, or OpenAI-compatible
+            if capability == "stt":
+                url = f"{effective_base.rstrip('/')}/models/{effective_model}"
+                res = client.get(
+                    url,
+                    headers={"Authorization": f"Bearer {cleaned}"},
+                )
+                res.raise_for_status()
+                return True, f"{spec.label} API key and model '{effective_model}' verified."
+
+            url = f"{effective_base.rstrip('/')}/chat/completions"
+            res = client.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {cleaned}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": effective_model,
+                    "max_tokens": 5,
+                    "temperature": 0.0,
+                    "messages": [{"role": "user", "content": "Reply with OK."}],
+                },
+            )
+            res.raise_for_status()
+            return True, f"{spec.label} API key and model '{effective_model}' verified."
+    except httpx.HTTPStatusError as exc:
+        return False, _format_validation_http_error(exc, spec.label, effective_model)
+    except httpx.HTTPError as exc:
+        logger.warning("%s key validation network error: %s", spec.label, type(exc).__name__)
+        return False, f"Network error reaching {spec.label}. Please try again."
+    except Exception:
+        logger.exception("Unexpected error during %s key validation", spec.label)
+        return False, f"Unable to verify {spec.label} API key right now."
 
 
 def validate_gemini_api_key(
@@ -167,51 +488,14 @@ def validate_gemini_api_key(
     settings: Settings,
 ) -> tuple[bool, str]:
     """Validate a user-supplied Gemini API key with a minimal generateContent call."""
-    cleaned = api_key.strip()
-    if not cleaned:
-        return False, "Please enter a Gemini API key."
-
-    base_url = _resolve_gemini_base_url(settings.llm_api_base_url)
-    url = f"{base_url}/models/{settings.llm_model}:generateContent"
-    headers = {
-        "x-goog-api-key": cleaned,
-        "Content-Type": "application/json",
-    }
-    body = {
-        "contents": [{"role": "user", "parts": [{"text": "Reply with OK."}]}],
-        "generationConfig": {"maxOutputTokens": 4, "temperature": 0.0},
-    }
-
-    try:
-        with httpx.Client(timeout=15.0) as client:
-            response = client.post(url, headers=headers, json=body)
-            response.raise_for_status()
-            return True, "Gemini API key verified."
-    except httpx.HTTPStatusError as exc:
-        code = exc.response.status_code
-        logger.info("Gemini key validation failed with status %s", code)
-        if code in (400, 401, 403):
-            return (
-                False,
-                "Invalid Gemini API key or permission denied. Check your key in Google AI Studio.",
-            )
-        if code == 404:
-            return (
-                False,
-                "The configured Gemini model is unavailable for this API key.",
-            )
-        if code == 429:
-            return (
-                False,
-                "Gemini API quota exceeded or rate-limited. Check your Google AI Studio quota or billing.",
-            )
-        return False, "Unable to verify Gemini API key right now. Please try again."
-    except httpx.HTTPError as exc:
-        logger.warning("Gemini key validation network error: %s", type(exc).__name__)
-        return False, "Network error reaching Google Gemini. Please try again."
-    except Exception:
-        logger.exception("Unexpected error during Gemini key validation")
-        return False, "Unable to verify Gemini API key right now."
+    return validate_provider_api_key(
+        provider="gemini",
+        capability="llm",
+        api_key=api_key,
+        model=settings.llm_model,
+        base_url=settings.llm_api_base_url,
+        settings=settings,
+    )
 
 
 def generate_transcript_improvement(
@@ -219,22 +503,63 @@ def generate_transcript_improvement(
     preferences: dict[str, Any],
     settings: Settings,
     api_key_override: str | None = None,
+    provider_override: str | None = None,
+    model_override: str | None = None,
+    base_url_override: str | None = None,
 ) -> ImprovementResult:
-    """Generate an improved transcript using OpenAI-compatible or Gemini LLM API.
+    """Generate an improved transcript using the selected LLM provider.
 
     Strictly preserves the speaker's original meaning and never invents facts.
     """
-    is_gemini = settings.llm_provider.strip().lower() == "gemini"
+    raw_provider = provider_override or settings.llm_provider
+    provider_id = normalize_provider_id(raw_provider)
+    spec = get_provider_spec(provider_id)
+    if spec is None or not spec.supports_llm:
+        raise LLMConfigurationError(
+            f"'{raw_provider}' does not support AI feedback generation."
+        )
+
+    model = (
+        model_override.strip()
+        if model_override and model_override.strip()
+        else (
+            settings.llm_model
+            if provider_id == normalize_provider_id(settings.llm_provider)
+            else (spec.default_llm_model or settings.llm_model)
+        )
+    )
+
+    try:
+        if provider_id == "gemini":
+            base_url = _resolve_gemini_base_url(
+                base_url_override or settings.llm_api_base_url
+            )
+        else:
+            configured_url = (
+                base_url_override
+                or (
+                    settings.llm_api_base_url
+                    if provider_id == normalize_provider_id(settings.llm_provider)
+                    else None
+                )
+            )
+            base_url = resolve_base_url(provider_id, configured_url)
+    except ValueError as exc:
+        raise LLMConfigurationError(str(exc)) from exc
+
     effective_key = (
         api_key_override.strip()
         if api_key_override is not None
-        else settings.llm_api_key
+        else (
+            settings.llm_api_key
+            if provider_id == normalize_provider_id(settings.llm_provider)
+            else None
+        )
     )
+
     if not effective_key:
         raise LLMConfigurationError(
-            "Gemini API key is required. Please add your Gemini API key in Gemini setup."
-            if is_gemini
-            else "LLM API key is not configured."
+            f"{spec.label} API key is required. Please configure your API key in AI setup."
         )
 
     prefs_str = json.dumps(preferences or {}, ensure_ascii=False)
@@ -258,53 +583,20 @@ def generate_transcript_improvement(
         f"Original transcript:\n{original_text}"
     )
 
-    if is_gemini:
-        return _improve_with_gemini(system_prompt, user_prompt, settings, effective_key)
-
-    url = f"{settings.llm_api_base_url.rstrip('/')}/chat/completions"
-    headers = {
-        "Authorization": f"Bearer {settings.llm_api_key}",
-        "Content-Type": "application/json",
-    }
-
-    body = {
-        "model": settings.llm_model,
-        "temperature": 0.3,
-        "messages": [
-            {"role": "system", "content": system_prompt},
-            {"role": "user", "content": user_prompt},
-        ],
-    }
-
-    try:
-        with httpx.Client(timeout=60.0) as client:
-            response = client.post(url, headers=headers, json=body)
-            response.raise_for_status()
-            payload = response.json()
-    except httpx.HTTPError as exc:
-        logger.error("LLM provider HTTP error: %s", type(exc).__name__)
-        raise LLMExecutionError("Transcript improvement generation failed.") from exc
-    except Exception as exc:
-        logger.exception("Unexpected error during LLM improvement")
-        raise LLMExecutionError("Transcript improvement generation failed.") from exc
-
-    try:
-        raw_output = str(
-            payload["choices"][0]["message"]["content"]
-        ).strip()
-    except (KeyError, IndexError, TypeError) as exc:
-        raise LLMExecutionError(
-            "LLM provider returned an unexpected response."
-        ) from exc
-
-    if not raw_output:
-        raise LLMExecutionError("LLM provider returned empty content.")
-
-    improved, feedback = _parse_improvement_payload(raw_output)
-    return ImprovementResult(
-        improved_text=improved,
-        provider=settings.llm_provider,
-        model=settings.llm_model,
-        prompt_version=PROMPT_VERSION,
-        feedback=feedback,
+    if provider_id == "gemini":
+        return _improve_with_gemini(
+            system_prompt, user_prompt, base_url, model, effective_key, raw_provider
+        )
+    if provider_id == "anthropic":
+        return _improve_with_anthropic(
+            system_prompt, user_prompt, base_url, model, effective_key, provider_id
+        )
+    return _improve_with_openai_compatible(
+        system_prompt,
+        user_prompt,
+        base_url,
+        model,
+        effective_key,
+        provider_id,
+        spec.label,
     )

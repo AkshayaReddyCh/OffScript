@@ -22,10 +22,14 @@ def process_transcription_job(
     retain_recording: bool,
     attempt_count: int = 1,
     api_key_override: str | None = None,
+    provider_override: str | None = None,
+    model_override: str | None = None,
+    base_url_override: str | None = None,
 ) -> dict[str, str]:
     """Download audio from private Storage, transcribe via STT, and persist result."""
     settings = get_settings()
     privileged = create_privileged_supabase_client(settings)
+    effective_provider = provider_override or settings.stt_provider
 
     privileged.rpc(
         "rpc_update_session_transcript",
@@ -34,7 +38,7 @@ def process_transcription_job(
             "p_speaking_session_id": speaking_session_id,
             "p_original_text": None,
             "p_transcription_status": "processing",
-            "p_transcription_provider": settings.stt_provider,
+            "p_transcription_provider": effective_provider,
             "p_error_message": None,
             "p_attempt_count": attempt_count,
             "p_processed_at": None,
@@ -46,16 +50,26 @@ def process_transcription_job(
             settings.supabase_recordings_bucket
         ).download(storage_path)
 
-        result = (
-            transcribe_audio(
+        if any(
+            v is not None
+            for v in (
+                api_key_override,
+                provider_override,
+                model_override,
+                base_url_override,
+            )
+        ):
+            result = transcribe_audio(
                 audio_bytes,
                 mime_type,
                 settings,
                 api_key_override=api_key_override,
+                provider_override=provider_override,
+                model_override=model_override,
+                base_url_override=base_url_override,
             )
-            if api_key_override is not None
-            else transcribe_audio(audio_bytes, mime_type, settings)
-        )
+        else:
+            result = transcribe_audio(audio_bytes, mime_type, settings)
 
         privileged.rpc(
             "rpc_update_session_transcript",
@@ -89,7 +103,7 @@ def process_transcription_job(
                 "p_speaking_session_id": speaking_session_id,
                 "p_original_text": None,
                 "p_transcription_status": "failed",
-                "p_transcription_provider": settings.stt_provider,
+                "p_transcription_provider": effective_provider,
                 "p_error_message": str(exc),
                 "p_attempt_count": attempt_count,
                 "p_processed_at": None,
@@ -109,7 +123,7 @@ def process_transcription_job(
                 "p_speaking_session_id": speaking_session_id,
                 "p_original_text": None,
                 "p_transcription_status": "failed",
-                "p_transcription_provider": settings.stt_provider,
+                "p_transcription_provider": effective_provider,
                 "p_error_message": "Unexpected transcription error.",
                 "p_attempt_count": attempt_count,
                 "p_processed_at": None,

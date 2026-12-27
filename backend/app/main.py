@@ -5,6 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.api.routes.ai import router as ai_router
 from app.api.routes.analysis import router as analysis_router
 from app.api.routes.gemini import router as gemini_router
 from app.api.routes.health import router as health_router
@@ -75,6 +76,7 @@ def create_app() -> FastAPI:
     application.include_router(transcripts_router)
     application.include_router(analysis_router)
     application.include_router(progress_router)
+    application.include_router(ai_router)
     application.include_router(gemini_router)
     logger.info("%s v%s initialized", settings.app_name, settings.app_version)
     return application

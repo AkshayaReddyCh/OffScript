@@ -23,7 +23,7 @@ from app.services.transcripts import get_transcript
 
 logger = logging.getLogger(__name__)
 
-ANALYSIS_VERSION = "1.0.0"
+ANALYSIS_VERSION = "1.1.0"
 SPEECH_FEEDBACK_TABLE = "speech_feedback"
 RPC_UPSERT_SPEECH_FEEDBACK = "rpc_upsert_speech_feedback"
 
@@ -39,6 +39,18 @@ SINGLE_FILLERS = {
     "literally",
 }
 MULTI_FILLERS = ("you know", "i mean", "sort of", "kind of")
+HEDGING_SINGLE = {"maybe", "probably", "perhaps", "just", "stuff", "things"}
+HEDGING_MULTI = ("i guess", "a lot", "kind of", "sort of")
+STOP_WORDS = {
+    "about", "after", "again", "against", "almost", "already", "also", "always",
+    "because", "been", "before", "being", "between", "both", "could", "doing",
+    "during", "each", "even", "every", "from", "going", "have", "having", "here",
+    "into", "just", "more", "most", "much", "must", "other", "over", "same",
+    "should", "since", "some", "such", "than", "that", "their", "them", "then",
+    "there", "these", "they", "this", "those", "through", "under", "very",
+    "want", "well", "were", "what", "when", "where", "which", "while", "will",
+    "with", "would", "your",
+}
 
 WORD_RE = re.compile(r"[A-Za-z0-9']+")
 SENTENCE_SPLIT_RE = re.compile(r"[.!?]+")
@@ -114,9 +126,11 @@ def compute_deterministic_metrics(
             active_speaking_rate_wpm = speaking_rate_wpm
 
     # Limited deterministic grammar-pattern checks
-    long_sentences = sum(
-        1 for s in raw_sentences if len(WORD_RE.findall(s)) > 40
-    )
+    sentence_word_counts = [len(WORD_RE.findall(s)) for s in raw_sentences]
+    long_sentences = sum(1 for count in sentence_word_counts if count > 40)
+    long_sentences_over_30 = sum(1 for count in sentence_word_counts if count > 30)
+    shortest_sentence = min(sentence_word_counts) if sentence_word_counts else 0
+    longest_sentence = max(sentence_word_counts) if sentence_word_counts else 0
     lowercase_sentence_starts = sum(
         1 for s in raw_sentences if s and s[0].islower()
     )
@@ -124,11 +138,108 @@ def compute_deterministic_metrics(
     vocabulary_diversity = (
         round(unique_words / total_words, 4) if total_words > 0 else 0.0
     )
+    conciseness_pct = (
+        round(((total_words - filler_word_count) / total_words) * 100.0, 1)
+        if total_words > 0
+        else None
+    )
+
+    # Hedging / weak-confidence phrases
+    hedging_breakdown: Counter[str] = Counter()
+    for token in tokens:
+        if token in HEDGING_SINGLE:
+            hedging_breakdown[token] += 1
+    for phrase in HEDGING_MULTI:
+        occurrences = len(re.findall(rf"\b{re.escape(phrase)}\b", lowered_text))
+        if occurrences > 0:
+            hedging_breakdown[phrase] += occurrences
+    hedging_count = sum(hedging_breakdown.values())
+
+    # Top repeated content words (>= 4 chars, excluding stop words & fillers)
+    content_counts = Counter(
+        t
+        for t in tokens
+        if len(t) >= 4 and t not in STOP_WORDS and t not in SINGLE_FILLERS
+    )
+    top_repeated_words = [
+        {"word": word, "count": count}
+        for word, count in content_counts.most_common(5)
+        if count >= 3
+    ]
+
+    # Pacing & filler assessments
+    pace_assessment: dict[str, str] | None = None
+    if speaking_rate_wpm is not None:
+        if speaking_rate_wpm < 110:
+            pace_assessment = {
+                "label": "Slow",
+                "status": "watch",
+                "note": "Under 110 WPM — try adding a bit more energy and flow.",
+            }
+        elif speaking_rate_wpm <= 160:
+            pace_assessment = {
+                "label": "Ideal pace",
+                "status": "good",
+                "note": "Right in the clear conversational range (110–160 WPM).",
+            }
+        elif speaking_rate_wpm <= 185:
+            pace_assessment = {
+                "label": "Brisk",
+                "status": "watch",
+                "note": "Slightly fast — short pauses between points will help clarity.",
+            }
+        else:
+            pace_assessment = {
+                "label": "Too fast",
+                "status": "improve",
+                "note": "Over 185 WPM — slow down so listeners can absorb key ideas.",
+            }
+
+    filler_assessment: dict[str, str] | None = None
+    if filler_frequency is not None:
+        if filler_frequency < 2.0:
+            filler_assessment = {"label": "Clean", "status": "good"}
+        elif filler_frequency <= 5.0:
+            filler_assessment = {"label": "Moderate", "status": "watch"}
+        else:
+            filler_assessment = {"label": "Frequent", "status": "improve"}
+
+    takeaways: list[str] = []
+    if pace_assessment is not None:
+        takeaways.append(pace_assessment["note"])
+    if filler_breakdown:
+        top_filler, top_filler_count = filler_breakdown.most_common(1)[0]
+        takeaways.append(
+            f'Most frequent filler: "{top_filler}" ({top_filler_count}x) — try pausing silently instead.'
+        )
+    elif total_words > 0:
+        takeaways.append("Zero filler words detected — very clean delivery.")
+    if long_sentences_over_30 > 0:
+        takeaways.append(
+            f"{long_sentences_over_30} sentence(s) ran over 30 words — breaking long thoughts into shorter points improves clarity."
+        )
+    if top_repeated_words:
+        top_rep = top_repeated_words[0]
+        takeaways.append(
+            f'Repeated word to watch: "{top_rep["word"]}" ({top_rep["count"]}x).'
+        )
 
     detailed_metrics: dict[str, Any] = {
         "sentence_count": sentence_count,
         "vocabulary_diversity": vocabulary_diversity,
+        "conciseness_pct": conciseness_pct,
         "filler_breakdown": dict(filler_breakdown),
+        "hedging_count": hedging_count,
+        "hedging_breakdown": dict(hedging_breakdown),
+        "top_repeated_words": top_repeated_words,
+        "pace_assessment": pace_assessment,
+        "filler_assessment": filler_assessment,
+        "sentence_stats": {
+            "shortest_words": shortest_sentence,
+            "longest_words": longest_sentence,
+            "long_sentences_over_30_words": long_sentences_over_30,
+        },
+        "takeaways": takeaways,
         "grammar_patterns": {
             "long_sentences_over_40_words": long_sentences,
             "lowercase_sentence_starts": lowercase_sentence_starts,
