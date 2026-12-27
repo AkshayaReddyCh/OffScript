@@ -448,4 +448,4 @@ All `/api/v1/*` endpoints require `Authorization: Bearer <supabase_access_token>
 3. Never commit `.env` files, API keys, or service-role credentials.
 
 ### License
-No `LICENSE` file has been specified in this repository. All rights remain with the repository owner unless a license is added.
+This project is licensed under the MIT License — see the [LICENSE](LICENSE) file for details.
