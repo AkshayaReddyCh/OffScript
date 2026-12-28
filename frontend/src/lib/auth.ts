@@ -27,15 +27,30 @@ function notifyAuthExpired(): void {
   }
 }
 
+function cleanEnvValue(value: string | undefined): string {
+  if (!value) return ''
+  let trimmed = value.trim()
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    trimmed = trimmed.slice(1, -1).trim()
+  }
+  return trimmed
+}
+
 function getSupabaseConfig(): { url: string; anonKey: string } | null {
-  const rawUrl = import.meta.env.VITE_SUPABASE_URL?.trim()
-  const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim()
+  const rawUrl = cleanEnvValue(import.meta.env.VITE_SUPABASE_URL)
+  const anonKey = cleanEnvValue(import.meta.env.VITE_SUPABASE_ANON_KEY)
   if (!rawUrl || !anonKey) return null
   try {
     const parsed = new URL(rawUrl)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null
+    }
     return { url: parsed.origin, anonKey }
   } catch {
-    return { url: rawUrl.replace(/\/+$/, ''), anonKey }
+    return null
   }
 }
 

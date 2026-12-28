@@ -83,10 +83,10 @@ export default function TopicArea({
 
   return (
     <div className="flex w-full max-w-xl flex-col items-center text-center">
-      <div className="flex min-h-[8.5rem] items-center justify-center sm:min-h-[7rem]">
+      <div className="flex min-h-[6.5rem] items-center justify-center sm:min-h-[7rem]">
         <p
           key={`${topic}-${tick}`}
-          className={`break-words font-serif text-3xl font-medium leading-snug text-ink transition-all duration-150 sm:text-4xl ${
+          className={`break-words font-serif text-2xl font-medium leading-snug text-ink transition-all duration-150 sm:text-4xl ${
             spinning ? 'translate-y-1 opacity-40 blur-[1px]' : 'opacity-100'
           }`}
         >
@@ -94,12 +94,12 @@ export default function TopicArea({
         </p>
       </div>
 
-      <div className="mt-6 flex flex-col items-center gap-3.5 sm:flex-row sm:gap-4">
+      <div className="mt-6 flex w-full flex-col items-center gap-3.5 sm:w-auto sm:flex-row sm:gap-4">
         <button
           type="button"
           onClick={spin}
           disabled={spinning}
-          className="group inline-flex items-center gap-3 rounded-full bg-accent px-9 py-3.5 text-base font-semibold text-white shadow-md transition-all hover:bg-accent-deep active:scale-[0.98] disabled:cursor-wait disabled:opacity-80"
+          className="group inline-flex w-full items-center justify-center gap-3 rounded-full bg-accent px-9 py-3.5 text-base font-semibold text-white shadow-md transition-all hover:bg-accent-deep active:scale-[0.98] disabled:cursor-wait disabled:opacity-80 sm:w-auto"
         >
           <RefreshCw
             size={18}
@@ -117,7 +117,7 @@ export default function TopicArea({
           type="button"
           onClick={() => onStart(topic)}
           disabled={spinning}
-          className="inline-flex items-center gap-2.5 rounded-full border border-ink/15 bg-surface/70 px-7 py-3.5 text-base font-semibold text-ink transition-all hover:border-ink/30 hover:bg-surface active:scale-[0.98] disabled:cursor-wait disabled:opacity-50"
+          className="inline-flex w-full items-center justify-center gap-2.5 rounded-full border border-ink/15 bg-surface/70 px-7 py-3.5 text-base font-semibold text-ink transition-all hover:border-ink/30 hover:bg-surface active:scale-[0.98] disabled:cursor-wait disabled:opacity-50 sm:w-auto"
         >
           {isResearch ? (
             <BookOpen size={18} strokeWidth={2} />

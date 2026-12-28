@@ -46,41 +46,37 @@ export default function Header({
 
   const isDark = theme === 'dark'
 
+  const navItems: { id: 'practice' | 'progress' | 'about'; label: string }[] = [
+    { id: 'practice', label: 'Practice' },
+    { id: 'progress', label: 'Progress' },
+    { id: 'about', label: 'About' },
+  ]
+
   return (
-    <header className="flex items-center justify-between px-6 py-4 sm:px-10">
-      <div aria-hidden="true" />
+    <header className="flex flex-col gap-2.5 px-4 py-3 sm:px-10 sm:py-4">
+      <div className="flex items-center justify-between gap-2">
+        <div className="hidden sm:block" aria-hidden="true" />
 
-      <nav className="hidden items-center gap-8 text-sm text-ink-soft sm:flex">
-        <button
-          type="button"
-          onClick={() => onNavigate?.('practice')}
-          className={`transition-colors hover:text-ink ${
-            activeView === 'practice' ? 'font-medium text-ink' : ''
-          }`}
+        <nav
+          aria-label="Primary"
+          className="hidden items-center gap-8 text-sm text-ink-soft sm:flex"
         >
-          Practice
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate?.('progress')}
-          className={`transition-colors hover:text-ink ${
-            activeView === 'progress' ? 'font-medium text-ink' : ''
-          }`}
-        >
-          Progress
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate?.('about')}
-          className={`transition-colors hover:text-ink ${
-            activeView === 'about' ? 'font-medium text-ink' : ''
-          }`}
-        >
-          About
-        </button>
-      </nav>
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              aria-current={activeView === item.id ? 'page' : undefined}
+              onClick={() => onNavigate?.(item.id)}
+              className={`transition-colors hover:text-ink ${
+                activeView === item.id ? 'font-medium text-ink' : ''
+              }`}
+            >
+              {item.label}
+            </button>
+          ))}
+        </nav>
 
-      <div className="flex items-center gap-1">
+        <div className="flex w-full items-center justify-end gap-1 sm:w-auto">
         {onOpenGeminiSetup && (
           <button
             type="button"
@@ -161,7 +157,29 @@ export default function Header({
             <VolumeX size={18} strokeWidth={1.75} />
           )}
         </button>
+        </div>
       </div>
+
+      <nav
+        aria-label="Mobile navigation"
+        className="flex items-center justify-center gap-1 border-y border-line/70 py-1.5 text-sm text-ink-soft sm:hidden"
+      >
+        {navItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            aria-current={activeView === item.id ? 'page' : undefined}
+            onClick={() => onNavigate?.(item.id)}
+            className={`rounded-full px-4 py-1.5 text-xs transition-colors ${
+              activeView === item.id
+                ? 'bg-surface font-semibold text-ink shadow-xs'
+                : 'text-ink-soft hover:text-ink'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
 
       {confirmSignOut && authUser && (
         <div

@@ -99,7 +99,7 @@ export default function AuthModal({
       aria-label={title}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4 backdrop-blur-xs"
     >
-      <div className="relative w-full max-w-md rounded-2xl border border-line bg-surface p-6 shadow-xl sm:p-7">
+      <div className="relative max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-line bg-surface p-6 shadow-xl sm:p-7">
         <button
           type="button"
           onClick={onClose}

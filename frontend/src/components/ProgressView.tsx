@@ -154,8 +154,8 @@ export default function ProgressView({
   }, [isAuthenticated])
 
   return (
-    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-8 px-6 py-8 sm:px-10">
-      <div className="flex items-center justify-between">
+    <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-8 px-4 py-6 sm:px-10 sm:py-8">
+      <div className="flex flex-wrap items-start justify-between gap-4 sm:items-center">
         <div>
           <h1 className="font-serif text-3xl text-ink">Progress</h1>
           <p className="mt-1 text-sm text-ink-soft">
@@ -192,7 +192,7 @@ export default function ProgressView({
         <p className="text-sm text-accent">{error}</p>
       ) : (
         <>
-          <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-5 sm:gap-4">
             <div className="rounded-2xl border border-line bg-surface/75 p-4">
               <p className="text-xs text-ink-faint">Current streak</p>
               <p className="mt-1 font-serif text-2xl text-ink">
@@ -221,7 +221,7 @@ export default function ProgressView({
                 )}
               </p>
             </div>
-            <div className="rounded-2xl border border-line bg-surface/75 p-4">
+            <div className="col-span-2 rounded-2xl border border-line bg-surface/75 p-4 sm:col-span-1">
               <p className="text-xs text-ink-faint">Words spoken</p>
               <p className="mt-1 font-serif text-2xl text-ink">
                 {(summary?.total_words_spoken ?? 0).toLocaleString()}

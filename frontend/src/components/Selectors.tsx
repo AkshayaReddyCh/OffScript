@@ -21,7 +21,7 @@ export function ModeSelector({ mode, onChange }: ModeSelectorProps) {
             role="tab"
             aria-selected={active}
             onClick={() => onChange(m.id)}
-            className={`rounded-full px-5 py-2 text-sm transition-all ${
+            className={`rounded-full px-4 py-2 text-xs transition-all sm:px-5 sm:text-sm ${
               active
                 ? 'bg-ink font-medium text-cream shadow-sm'
                 : 'text-ink-soft hover:text-ink'
@@ -82,7 +82,7 @@ export function DurationSelector({
   ariaLabel = 'Speaking duration in minutes',
 }: DurationSelectorProps) {
   return (
-    <div className="flex w-64 flex-col items-center gap-2.5">
+    <div className="flex w-full max-w-64 flex-col items-center gap-2.5">
       <span className="text-[13px] text-ink-faint">
         {label} <span className="font-semibold text-ink">{duration} min</span>
       </span>
