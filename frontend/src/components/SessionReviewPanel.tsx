@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BarChart3,
   Check,
-  Download,
   Loader2,
   RefreshCw,
   Sparkles,
+  Volume2,
 } from 'lucide-react'
 import {
   apiClient,
@@ -40,6 +40,7 @@ const IMPROVEMENT_TONES = [
 export default function SessionReviewPanel({
   backendSessionId,
   audioBlob,
+  durationSeconds = 0,
   isAuthenticated,
   autoStart = true,
   syncError = null,
@@ -57,10 +58,18 @@ export default function SessionReviewPanel({
   const [historyLoading, setHistoryLoading] = useState<boolean>(
     () => Boolean(isAuthenticated && backendSessionId && !audioBlob),
   )
+  const [uploadStatus, setUploadStatus] = useState<
+    'idle' | 'uploading' | 'uploaded' | 'error'
+  >('idle')
+  const [uploadError, setUploadError] = useState<string | null>(null)
+  const [remoteAudioBlob, setRemoteAudioBlob] = useState<Blob | null>(null)
+  const [audioLoading, setAudioLoading] = useState<boolean>(false)
+  const [audioError, setAudioError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
   const autoStartedForRef = useRef<string | null>(null)
+  const uploadedForRef = useRef<string | null>(null)
 
   useEffect(() => {
     const syncKey = () => setHasAiKey(hasAiSttKey())
@@ -68,43 +77,153 @@ export default function SessionReviewPanel({
     return () => window.removeEventListener(AI_CONFIG_CHANGED_EVENT, syncKey)
   }, [])
 
-  const audioDownloadUrl = useMemo(() => {
-    if (!audioBlob) return null
-    return URL.createObjectURL(audioBlob)
-  }, [audioBlob])
+  const activeAudioBlob = audioBlob ?? remoteAudioBlob
+
+  const playbackUrl = useMemo(() => {
+    if (!activeAudioBlob) return null
+    return URL.createObjectURL(activeAudioBlob)
+  }, [activeAudioBlob])
 
   useEffect(() => {
     return () => {
-      if (audioDownloadUrl) {
-        URL.revokeObjectURL(audioDownloadUrl)
+      if (playbackUrl) {
+        URL.revokeObjectURL(playbackUrl)
       }
     }
-  }, [audioDownloadUrl])
+  }, [playbackUrl])
 
-  const audioExtension = useMemo(() => {
-    const mime = audioBlob?.type?.toLowerCase() ?? ''
-    if (mime.includes('ogg')) return 'ogg'
-    if (mime.includes('mp4') || mime.includes('m4a')) return 'm4a'
-    if (mime.includes('wav')) return 'wav'
-    return 'webm'
-  }, [audioBlob])
+  const uploadRecordingToServer = useCallback(
+    async (sessionId: string, blob: Blob) => {
+      setUploadStatus('uploading')
+      setUploadError(null)
+      try {
+        await apiClient.uploadRecording(
+          sessionId,
+          blob,
+          Math.max(0, Math.round(durationSeconds)),
+          true,
+          true,
+        )
+        setUploadStatus('uploaded')
+      } catch (err) {
+        setUploadStatus('error')
+        setUploadError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to save recording to server.',
+        )
+      }
+    },
+    [durationSeconds],
+  )
 
-  const renderAudioDownload = () => {
-    if (!audioDownloadUrl) return null
+  useEffect(() => {
+    if (
+      !isAuthenticated ||
+      !backendSessionId ||
+      !audioBlob ||
+      uploadedForRef.current === backendSessionId
+    ) {
+      return
+    }
+    uploadedForRef.current = backendSessionId
+    void Promise.resolve().then(() =>
+      uploadRecordingToServer(backendSessionId, audioBlob),
+    )
+  }, [isAuthenticated, backendSessionId, audioBlob, uploadRecordingToServer])
+
+  const loadRemoteRecording = useCallback(async (sessionId: string) => {
+    setAudioLoading(true)
+    setAudioError(null)
+    try {
+      const blob = await apiClient.fetchRecordingBlob(sessionId)
+      setRemoteAudioBlob(blob)
+    } catch (err) {
+      setAudioError(
+        err instanceof Error ? err.message : 'Unable to load recording.',
+      )
+    } finally {
+      setAudioLoading(false)
+    }
+  }, [])
+
+  const renderAudioPlayer = () => {
+    if (!playbackUrl && !audioLoading && !audioError && uploadStatus === 'idle') {
+      return null
+    }
     return (
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-cream/60 px-4 py-2.5 text-xs">
-        <span className="text-ink-soft">
-          Audio stays in your browser only (never permanently stored on our
-          servers).
-        </span>
-        <a
-          href={audioDownloadUrl}
-          download={`offscript-recording.${audioExtension}`}
-          className="inline-flex items-center gap-1.5 rounded-full border border-ink/15 bg-surface px-3.5 py-1.5 font-semibold text-ink transition-colors hover:border-ink/30"
-        >
-          <Download size={13} />
-          Download recording
-        </a>
+      <div className="space-y-2.5 rounded-xl border border-line bg-cream/60 px-4 py-3 text-left text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 font-medium text-ink-soft">
+            <Volume2 size={14} className="text-accent" />
+            Session recording
+          </span>
+          {uploadStatus === 'uploading' && (
+            <span className="inline-flex items-center gap-1.5 text-ink-faint">
+              <Loader2 size={12} className="animate-spin" />
+              Saving to your account…
+            </span>
+          )}
+          {uploadStatus === 'uploaded' && (
+            <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300">
+              <Check size={12} />
+              Saved securely to your account
+            </span>
+          )}
+          {uploadStatus === 'error' && backendSessionId && audioBlob && (
+            <button
+              type="button"
+              onClick={() =>
+                void uploadRecordingToServer(backendSessionId, audioBlob)
+              }
+              className="inline-flex items-center gap-1 rounded-full bg-accent px-3 py-1 font-semibold text-white hover:bg-accent-deep"
+            >
+              <RefreshCw size={11} />
+              Retry upload
+            </button>
+          )}
+        </div>
+
+        {uploadError && (
+          <p className="text-[11px] text-accent">{uploadError}</p>
+        )}
+
+        {audioLoading && (
+          <div className="flex items-center gap-2 text-ink-faint">
+            <Loader2 size={13} className="animate-spin" />
+            <span>Loading recording…</span>
+          </div>
+        )}
+
+        {audioError && (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-accent">
+            <span>{audioError}</span>
+            {backendSessionId && (
+              <button
+                type="button"
+                onClick={() => void loadRemoteRecording(backendSessionId)}
+                className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-surface px-2.5 py-1 font-semibold text-accent-deep hover:bg-cream"
+              >
+                <RefreshCw size={11} />
+                Retry playback
+              </button>
+            )}
+          </div>
+        )}
+
+        {playbackUrl && (
+          <audio
+            controls
+            controlsList="nodownload"
+            onContextMenu={(e) => e.preventDefault()}
+            onError={() =>
+              setAudioError('Playback failed. Please try loading the recording again.')
+            }
+            preload="metadata"
+            src={playbackUrl}
+            className="h-9 w-full"
+          />
+        )}
       </div>
     )
   }
@@ -134,10 +253,14 @@ export default function SessionReviewPanel({
     [],
   )
 
-  // Load existing transcript/improvements/analysis when viewing history
+  // Load existing transcript/improvements/analysis and recording when viewing history
   useEffect(() => {
     if (!isAuthenticated || !backendSessionId) return
     let cancelled = false
+
+    if (!audioBlob) {
+      void Promise.resolve().then(() => loadRemoteRecording(backendSessionId))
+    }
 
     void Promise.allSettled([
       apiClient.getTranscript(backendSessionId),
@@ -157,7 +280,7 @@ export default function SessionReviewPanel({
     return () => {
       cancelled = true
     }
-  }, [isAuthenticated, backendSessionId])
+  }, [isAuthenticated, backendSessionId, audioBlob, loadRemoteRecording])
 
   // Automatically transcribe and generate an improved transcript after speaking finishes
   useEffect(() => {
@@ -187,10 +310,10 @@ export default function SessionReviewPanel({
   if (!isAuthenticated) {
     return (
       <div className="mt-4 w-full max-w-xl space-y-3 rounded-2xl border border-line bg-surface/75 p-5 text-center">
-        {renderAudioDownload()}
+        {renderAudioPlayer()}
         <p className="text-sm text-ink-soft">
-          Sign in to automatically transcribe your speech, generate improved
-          versions, and view your speech metrics.
+          Sign in to save your recording to your account, transcribe your
+          speech, and view your speech metrics.
         </p>
         {onRequestAuth && (
           <button
@@ -209,7 +332,7 @@ export default function SessionReviewPanel({
     if (syncError) {
       return (
         <div className="mt-4 w-full max-w-xl space-y-3 rounded-2xl border border-accent/30 bg-accent-soft/50 p-5 text-center">
-          {renderAudioDownload()}
+          {renderAudioPlayer()}
           <p className="text-sm font-medium text-accent-deep">
             Could not save speaking session to your account: {syncError}
           </p>
@@ -228,7 +351,7 @@ export default function SessionReviewPanel({
     }
     return (
       <div className="mt-4 w-full max-w-xl space-y-3 text-center">
-        {renderAudioDownload()}
+        {renderAudioPlayer()}
         <div className="flex items-center justify-center gap-2 text-xs text-ink-faint">
           <Loader2 size={14} className="animate-spin" />
           <span>Connecting to your session…</span>
@@ -314,7 +437,7 @@ export default function SessionReviewPanel({
 
   return (
     <div className="mt-4 w-full max-w-4xl space-y-5 rounded-2xl border border-line bg-surface/80 p-5 text-left sm:p-6">
-      {renderAudioDownload()}
+      {renderAudioPlayer()}
 
       {audioBlob && !hasCompletedTranscript && !hasAiKey && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-cream/70 px-4 py-3 text-xs text-ink-soft">

@@ -405,11 +405,29 @@ def test_audio_upload_consent_retention_and_delete(pipeline_ctx) -> None:
     assert storage_path in bucket_store
     assert len(stores["recordings"]) == 1
 
-    # Cross-user access & delete blocked
+    # Retry upload is idempotent (no duplicate Storage object)
+    retried = client.post(
+        f"/api/v1/speaking-sessions/{sid}/recording",
+        headers=headers_a,
+        files={"file": ("clip.webm", b"retained-bytes-retry", "audio/webm")},
+        data={"duration_seconds": "90", "retain_recording": "true", "consented": "true"},
+    )
+    assert retried.status_code == 201
+    assert retried.json()["recording"]["storage_path"] == storage_path
+    assert len(stores["recordings"]) == 1
+
+    # Cross-user access, stream & delete blocked
     assert client.get(f"/api/v1/speaking-sessions/{sid}/recording", headers=headers_b).status_code == 404
+    assert client.get(f"/api/v1/speaking-sessions/{sid}/recording/stream", headers=headers_b).status_code == 404
     assert client.delete(f"/api/v1/speaking-sessions/{sid}/recording", headers=headers_b).status_code == 404
 
-    # Owner signed URL and coordinated delete
+    # Owner authenticated streaming & signed URL and coordinated delete
+    streamed = client.get(f"/api/v1/speaking-sessions/{sid}/recording/stream", headers=headers_a)
+    assert streamed.status_code == 200
+    assert streamed.content == b"retained-bytes"
+    assert streamed.headers.get("content-disposition") == "inline"
+    assert streamed.headers.get("cache-control") == "private, no-store"
+
     signed = client.get(f"/api/v1/speaking-sessions/{sid}/recording/url", headers=headers_a)
     assert signed.status_code == 200
     assert storage_path in signed.json()["signed_url"]

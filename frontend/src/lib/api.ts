@@ -391,6 +391,45 @@ export const apiClient = {
     })
   },
 
+  async fetchRecordingBlob(sessionId: string): Promise<Blob | null> {
+    const token = await getValidAccessToken()
+    if (!token) {
+      throw new Error('Authentication required. Please sign in.')
+    }
+
+    const url = `${getApiBaseUrl()}/api/v1/speaking-sessions/${sessionId}/recording/stream`
+    let res = await performFetch(url, { method: 'GET' }, token)
+
+    if (res.status === 401) {
+      const refreshedToken = await refreshAccessToken()
+      if (!refreshedToken) {
+        clearExpiredAuthSession()
+        throw new Error('Your session expired. Please sign in again.')
+      }
+      res = await performFetch(url, { method: 'GET' }, refreshedToken)
+      if (res.status === 401) {
+        clearExpiredAuthSession()
+        throw new Error(
+          'Invalid or expired authentication token. Please sign in again.',
+        )
+      }
+    }
+
+    if (res.status === 404) {
+      return null
+    }
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}))
+      const detail =
+        typeof data?.detail === 'string'
+          ? data.detail
+          : 'Unable to load recording.'
+      throw new Error(detail)
+    }
+
+    return res.blob()
+  },
+
   transcribeAudioDirect(
     sessionId: string,
     blob: Blob,

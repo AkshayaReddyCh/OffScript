@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { BookOpen, Mic, RefreshCw } from 'lucide-react'
 import type { ModeId } from '../data/questions'
-import { drawTopic, getPool } from '../lib/topics'
+import { drawInitialTopic, drawTopic, getPool } from '../lib/topics'
 import { playLand, playTick } from '../lib/sound'
 
 interface TopicAreaProps {
@@ -38,7 +38,10 @@ export default function TopicArea({
 }: TopicAreaProps) {
   const pool = getPool(categoryId, mode)
 
-  const [topic, setTopic] = useState<string>(() => pool[0])
+  const [topic, setTopic] = useState<string>(() =>
+    drawInitialTopic(pool, mode, categoryId),
+  )
+  const [hasSpun, setHasSpun] = useState(false)
   const [spinning, setSpinning] = useState(false)
   const [tick, setTick] = useState(0)
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -53,7 +56,7 @@ export default function TopicArea({
   function spin() {
     if (spinning) return
 
-    const final = drawTopic(pool, topic, mode)
+    const final = drawTopic(pool, topic, mode, categoryId)
     const intermediates = shuffle(
       pool.filter((q) => q !== topic && q !== final),
     )
@@ -73,6 +76,7 @@ export default function TopicArea({
         setTick((t) => t + 1)
         playLand()
         setSpinning(false)
+        setHasSpun(true)
       }
     }
 
@@ -86,8 +90,12 @@ export default function TopicArea({
       <div className="flex min-h-[6.5rem] items-center justify-center sm:min-h-[7rem]">
         <p
           key={`${topic}-${tick}`}
-          className={`break-words font-serif text-2xl font-medium leading-snug text-ink transition-all duration-150 sm:text-4xl ${
-            spinning ? 'translate-y-1 opacity-40 blur-[1px]' : 'opacity-100'
+          className={`break-words font-serif text-2xl font-medium leading-snug transition-all duration-300 sm:text-4xl ${
+            spinning
+              ? 'translate-y-1 text-ink-soft/60 opacity-40 blur-[1px]'
+              : hasSpun
+                ? 'text-ink opacity-100'
+                : 'text-ink-soft opacity-100'
           }`}
         >
           “{topic}”

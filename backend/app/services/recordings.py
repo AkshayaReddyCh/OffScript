@@ -128,6 +128,26 @@ def upload_recording(
             detail="Explicit recording consent is required to retain audio.",
         )
 
+    if retain_recording:
+        existing_rows = (
+            user.client.table(RECORDINGS_TABLE)
+            .select("*")
+            .eq("speaking_session_id", str(speaking_session_id))
+            .eq("user_id", str(user.id))
+            .limit(1)
+            .execute()
+        ).data or []
+        if existing_rows:
+            existing = RecordingResponse.model_validate(existing_rows[0])
+            return RecordingUploadResult(
+                retained=True,
+                recording=existing,
+                temp_storage_path=None,
+                file_size_bytes=existing.file_size_bytes,
+                mime_type=existing.mime_type,
+                duration_seconds=existing.duration_seconds,
+            )
+
     prefix = "" if retain_recording else "tmp_"
     storage_path = f"{user.id}/{speaking_session_id}/{prefix}{uuid4()}.{ext}"
     privileged_client = create_privileged_supabase_client(settings)
@@ -293,6 +313,33 @@ def create_recording_signed_url(
         signed_url=signed_url,
         expires_in=expires_in,
     )
+
+
+def download_recording_bytes(
+    user: AuthenticatedUser,
+    speaking_session_id: UUID,
+    settings: Settings,
+) -> tuple[bytes, str]:
+    """Download retained audio bytes from private Storage after verifying ownership."""
+    recording = get_recording(user, speaking_session_id)
+    privileged_client = create_privileged_supabase_client(settings)
+    try:
+        audio_bytes = privileged_client.storage.from_(
+            settings.supabase_recordings_bucket
+        ).download(recording.storage_path)
+    except Exception as exc:
+        logger.exception("Failed downloading recording from private Storage")
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Unable to stream stored audio file.",
+        ) from exc
+
+    if not isinstance(audio_bytes, (bytes, bytearray)) or not audio_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Recording audio not found.",
+        )
+    return bytes(audio_bytes), recording.mime_type
 
 
 def delete_recording(

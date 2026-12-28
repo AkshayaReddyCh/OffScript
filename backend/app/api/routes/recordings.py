@@ -6,6 +6,7 @@ from fastapi import (
     File,
     Form,
     Query,
+    Response,
     UploadFile,
     status,
 )
@@ -84,6 +85,32 @@ def get_recording_url(
         speaking_session_id=session_id,
         settings=settings,
         expires_in=expires_in,
+    )
+
+
+@router.get(
+    "/stream",
+    status_code=status.HTTP_200_OK,
+    summary="Stream retained recording audio with authenticated ownership check",
+)
+def stream_recording(
+    session_id: UUID,
+    user: AuthenticatedUser = Depends(get_current_user),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    audio_bytes, mime_type = recording_service.download_recording_bytes(
+        user=user,
+        speaking_session_id=session_id,
+        settings=settings,
+    )
+    return Response(
+        content=audio_bytes,
+        media_type=mime_type,
+        headers={
+            "Content-Disposition": "inline",
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
