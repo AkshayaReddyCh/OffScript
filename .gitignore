@@ -20,3 +20,5 @@ dist/
 # Build and editor files
 .DS_Store
 .vscode/
+.vercel
+.env*
